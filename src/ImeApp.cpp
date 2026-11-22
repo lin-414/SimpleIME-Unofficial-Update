@@ -180,6 +180,18 @@ auto EnsureSwapChainBackBufferRtv(void *swapChain, bool force) -> ID3D11RenderTa
 std::mutex                 g_ImGuiFrameMutex;
 std::atomic<std::uint64_t> g_lastUiFrameMs{0};
 constexpr auto             PRESENT_FRAME_TAKEOVER_MS = 250;
+
+/// Post-activation IME re-sync (MainWndProc's WM_NCACTIVATE handler arms it).
+/// The activation sequence continues after WM_NCACTIVATE: Windows re-applies
+/// the window's remembered input method and restores the keyboard focus to the
+/// child window that held it before the deactivation (ImeWnd is a WS_CHILD of
+/// the game window). Both can undo the sync that ran inside the message — the
+/// reported drift: renaming a file on the desktop re-opens the IME globally,
+/// and the re-apply resurrects it after the sync already closed it. Re-run the
+/// decision once the sequence has settled. The id is the 'SIME' ASCII quadlet,
+/// distinct from every id the engine or ImeWnd uses on this window.
+constexpr UINT_PTR ACTIVATION_RESYNC_TIMER_ID  = 0x53494D45;
+constexpr UINT     ACTIVATION_RESYNC_DELAY_MS  = 250;
 } // namespace
 
 namespace SksePlugin
@@ -1034,6 +1046,21 @@ auto ImeApp::MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) -> 
             if (wParam == TRUE)
             {
                 ImeController::GetInstance()->SyncImeState();
+                // The activation sequence continues after this message (input
+                // method re-apply, child-focus restoration) and can undo the
+                // sync above; re-run it once that has settled. Idempotent:
+                // SyncImeState force-runs EnableIme(IsShouldEnableIme()) and a
+                // legitimate session re-decides to the same state.
+                ::SetTimer(hWnd, ACTIVATION_RESYNC_TIMER_ID, ACTIVATION_RESYNC_DELAY_MS, nullptr);
+            }
+            break;
+        case WM_TIMER:
+            if (wParam == ACTIVATION_RESYNC_TIMER_ID)
+            {
+                ::KillTimer(hWnd, ACTIVATION_RESYNC_TIMER_ID);
+                logger::debug("Post-activation re-sync: re-evaluating the IME decision after the activation sequence settled");
+                ImeController::GetInstance()->SyncImeState();
+                return 0;
             }
             break;
         case WM_IME_SETCONTEXT:

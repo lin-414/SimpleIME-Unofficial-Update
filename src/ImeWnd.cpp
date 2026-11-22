@@ -346,6 +346,7 @@ auto ImeWnd::Focus() const -> void
 {
     if (!IsFocused())
     {
+        NoteFocusExpected();
         SetFocus(m_hWnd); // The return value only indicates which HWND had the focus previously.
     }
 }
@@ -656,6 +657,27 @@ auto ImeWnd::WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) -> LRES
             if (pThis == nullptr) break;
             pThis->m_fFocused = true;
             logger::debug("IME window get focus.");
+            // Spurious-focus bounce. ImeWnd is a WS_CHILD of the game window,
+            // and Windows restores the keyboard focus to the child window that
+            // held it when the top-level window was last deactivated — so
+            // returning to the game can hand the focus back to this window
+            // AFTER a disable already returned it to the game window. The
+            // session is over then (IME disabled, text-entry counter closed),
+            // yet with the focus here every keystroke reaches the TIP through
+            // DefWindowProc and composes — the reported "wwwwwwwwww" piling up
+            // in the composition window while the player is moving. No
+            // legitimate enable looks like this: a real session starts with a
+            // text-entry count / bridge focus / keepImeOpen, all of which read
+            // as "the IME owns the keyboard". Re-checked here on the IME
+            // thread, where the decision's inputs live. A deliberate focus
+            // move (ForceFocusIme's recovery button, the Meridian reclaim)
+            // latches m_fFocusExpected and passes regardless — it is not this
+            // guard's call to undo the manager's own decision.
+            if (!std::exchange(pThis->m_fFocusExpected, false) && !ImeController::GetInstance()->ShouldImeOwnKeyboard())
+            {
+                logger::info("IME window received the keyboard focus while no text session wants it; returning the focus to the game window");
+                ImeManager::Focus(pThis->m_hWndParent);
+            }
             return 0;
         case WM_KILLFOCUS: {
             if (pThis == nullptr) break;
@@ -708,6 +730,7 @@ void ImeWnd::ReclaimImeFocus(HWND hWnd)
         !Hooks::PrismaBridge::OwnsInput() && GetForegroundWindow() == m_hWndParent)
     {
         logger::info("Reclaiming IME focus stolen by a click during a Meridian session");
+        NoteFocusExpected();
         SetFocus(hWnd);
     }
 }

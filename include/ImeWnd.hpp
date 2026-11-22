@@ -60,6 +60,11 @@ public:
     void CreateHost(HWND hWndParent, Settings &settings);
 
     auto Focus() const -> void;
+    /// Marks the next WM_SETFOCUS on this window as the manager's own doing,
+    /// so the WndProc's spurious-focus bounce (a session-less ImeWnd handed the
+    /// focus back to the game window) stands down for it. Call right before
+    /// every deliberate SetFocus(m_hWnd). IME thread only.
+    void NoteFocusExpected() const { m_fFocusExpected = true; }
     auto FocusTextService(bool focus) const -> bool;
     auto ToggleKeyboard(bool open) const -> void;
     auto IsFocused() const -> bool;
@@ -283,6 +288,10 @@ private:
     std::atomic<float>              m_uiScale               = 1.0F;
     std::atomic<bool>               m_fWantUpdateUiScale    = true; ///< update scale in the first frame.
     bool                            m_fFocused              = false;
+    /// One-shot latch for the WM_SETFOCUS bounce guard: set by the deliberate
+    /// focus moves (Focus(), TryFocusIme, ReclaimImeFocus), consumed by the
+    /// WndProc's WM_SETFOCUS. Mutable because Focus() is const. IME thread only.
+    mutable bool                    m_fFocusExpected        = false;
     /// Set by WM_KILLFOCUS (IME thread), consumed by Draw() (render thread).
     /// ImGui is single-threaded and the render thread owns the IO — clearing
     /// input keys directly from the WndProc raced the frame in progress.

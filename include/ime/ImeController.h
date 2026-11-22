@@ -64,6 +64,19 @@ public:
         }
     }
 
+    /// Whether the IME currently owns the keyboard: a live text-entry count, a
+    /// focused Meridian/Prisma view, or keepImeOpen. The IME window's
+    /// WM_SETFOCUS handler reads it to tell the focus move the manager made
+    /// for a session apart from Windows restoring the re-activated game
+    /// window's child focus onto a session-less ImeWnd — the latter must
+    /// bounce straight back (it feeds every keystroke to the TIP through
+    /// DefWindowProc and composes on WASD while the player is moving).
+    [[nodiscard]] auto ShouldImeOwnKeyboard() const -> bool
+    {
+        return IsReady() && m_fEnabledMod.load(std::memory_order_acquire) && m_delegate != nullptr &&
+               m_delegate->IsShouldEnableIme();
+    }
+
     /**
      * notify @c ImeWnd activate a @c LangProfile by specify guid.
      * @param guidProfile the @c LangProfile guid

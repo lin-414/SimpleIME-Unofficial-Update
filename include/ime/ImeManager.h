@@ -39,6 +39,12 @@ public:
 
     static auto Focus(HWND hwnd) -> bool;
 
+    /// The enable decision every sync path runs: a live text-entry count, a
+    /// focused Meridian/Prisma view, or keepImeOpen. Public because the IME
+    /// window's WM_SETFOCUS guard re-evaluates it where the focus lands — see
+    /// ImeController::ShouldImeOwnKeyboard.
+    auto IsShouldEnableIme() const -> bool;
+
 private:
     /// The two arms of EnableIme, split by their seam comments.
     auto DoEnable() -> bool;
@@ -53,7 +59,6 @@ private:
     /// the input stack slow.
     auto ApplyConfiguredInputMethod() -> void;
 
-    auto IsShouldEnableIme() const -> bool;
     auto ForceEnglishKeyboardOnGameThread() const -> void;
 };
 } // namespace Ime

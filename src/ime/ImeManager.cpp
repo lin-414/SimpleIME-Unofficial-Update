@@ -361,19 +361,34 @@ auto ImeManager::DoDisable() -> bool
     m_imeWnd->AbortIme();
     state.Set(State::IME_DISABLED);
     success = m_imeWnd->FocusTextService(false);
-    // Return the Win32 focus to the game window. EnableIme(true) always
-    // focuses the ImeWnd via TryFocusIme(); the disable path must be
-    // symmetric, otherwise the hidden 0x0 ImeWnd keeps the keyboard
-    // focus and the game never receives WM_CHAR again ("keyboard stuck").
-    Focus(m_gameHwnd);
-    // Same replay hazard in the returning direction: the game window's WndProc
-    // clears the host's ImGui mouse state on WM_SETFOCUS-adjacent frames, and the
-    // engine re-delivers the still-held buttons as new presses. Left alone, the
-    // host keeps believing a button is down after the user released it, and the
-    // NEXT click on a mod menu field reads as "clicked outside the field" — the
-    // field then flashes once and only the click after it works (in-game
-    // 2026-10-21: after an Enter commit, the first Ctrl+click always flashed).
-    Hooks::InputDispatchHook::NoteFocusMoved();
+    // Return the Win32 focus to the game window — but only when the game
+    // window IS the foreground window. A disable can land while the user is on
+    // the desktop: the SKSEMF watchdog force-ends a stalled session and drops
+    // its lease, the count hook / leak healer follow, and this same
+    // EnableIme(false) still runs to completion. Focus() would then
+    // AttachThreadInput + SetFocus the backgrounded game window anyway — the
+    // one pair that bypasses the foreground lock SetForegroundWindow respects —
+    // activating the game and pulling the keyboard off whatever the user is
+    // doing. Nothing needs returning in that state: deactivation already
+    // cleared the queue's focus, so the "hidden ImeWnd keeps the focus" hazard
+    // below cannot exist, and when the user comes back the WM_NCACTIVATE(TRUE)
+    // sync re-runs this disable path with the game foreground again.
+    if (GetForegroundWindow() == m_gameHwnd)
+    {
+        // EnableIme(true) always focuses the ImeWnd via TryFocusIme(); the
+        // disable path must be symmetric, otherwise the hidden 0x0 ImeWnd
+        // keeps the keyboard focus and the game never receives WM_CHAR again
+        // ("keyboard stuck").
+        Focus(m_gameHwnd);
+        // Same replay hazard in the returning direction: the game window's WndProc
+        // clears the host's ImGui mouse state on WM_SETFOCUS-adjacent frames, and the
+        // engine re-delivers the still-held buttons as new presses. Left alone, the
+        // host keeps believing a button is down after the user released it, and the
+        // NEXT click on a mod menu field reads as "clicked outside the field" — the
+        // field then flashes once and only the click after it works (in-game
+        // 2026-10-21: after an Enter commit, the first Ctrl+click always flashed).
+        Hooks::InputDispatchHook::NoteFocusMoved();
+    }
 
     // The system input method (e.g. WeChat/Microsoft Pinyin) follows the
     // Win32 focus back to the game window and intercepts WASD/keys there,
@@ -447,6 +462,7 @@ auto ImeManager::TryFocusIme() -> Result
         logger::debug("SetForegroundWindow(game {:p}) returned FALSE; continuing anyway", static_cast<void *>(m_gameHwnd));
     }
 
+    m_imeWnd->NoteFocusExpected();
     return ToResult(Focus(m_imeWnd->GetHWND()));
 }
 

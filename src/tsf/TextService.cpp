@@ -8,6 +8,7 @@
 #include "tsf/TsfSupport.h"
 #include "utils/CompositionScriptLogic.h"
 #include "utils/ConversionMemoryLogic.h"
+#include "utils/KeyboardDriftGuard.h"
 
 #include <algorithm>
 #include <format>
@@ -135,9 +136,35 @@ auto TextService::Initialize(ITfThreadMgr *threadMgr, TfClientId clientId) -> HR
     if (SUCCEEDED(hr))
     {
         hr = m_keyboardOpenCloseCompartment->Initialize(
-            m_threadMgr, clientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, [](const GUID *, const ULONG ulong) {
+            m_threadMgr, clientId, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, [this](const GUID *, const ULONG ulong) {
                 logger::debug("Thread keyboard open/close changed: {}", ulong);
-                State::GetInstance().Set(State::KEYBOARD_OPEN, ulong != 0);
+                auto &state = State::GetInstance();
+                state.Set(State::KEYBOARD_OPEN, ulong != 0);
+                // Drift watchdog (default disable mode): the disable path
+                // publishes the closed state through the cross-process global
+                // compartments once and never watches for anything re-opening
+                // the keyboard afterwards. Windows re-applies the window's
+                // remembered input method on activation changes, and another
+                // application's IME session (renaming a file on the desktop)
+                // re-opens the keyboard globally — both propagate back into
+                // this thread at the next focus change and resurrect the "IME
+                // still on" symptom: WASD piles up pinyin in the composition
+                // window while the player is moving. While the mod is enabled
+                // but the IME is disabled, the keyboard must stay closed, so
+                // re-assert it. Loop-safe: the re-assert writes closed, and
+                // this sink's closed observation fails the guard. The
+                // textServiceFocused gate keeps our own enable's session-start
+                // push out of the guard (DoEnable focuses the service BEFORE
+                // SetSessionImeEnabled(true) opens the keyboard).
+                if (Ime::KeyboardDrift::ShouldReassertClosedKeyboard(
+                        Ime::ImeController::GetInstance()->IsModEnabled(), state.ImeDisabled(), state.TsfFocus(), ulong))
+                {
+                    logger::info(
+                        "Keyboard re-opened while the IME is disabled (activation re-apply or another app's IME session); re-asserting the closed state"
+                    );
+                    (void)ToogleKeyboard(false);
+                    (void)SetCompartmentIfDifferent(m_globalOpenCloseCompartment, 0);
+                }
                 return S_OK;
             }
         );
