@@ -1,0 +1,31 @@
+# SimpleIME — 宿主声明表（可选）
+#
+# 放到 Data/interface/SimpleIME/ 下（与 SimpleIME.toml 同目录），改完下次启动生效。
+#
+# 只有当你用某个"自绘文本界面"的模组打字不正常时（语言栏一直停在"输入中"、
+# 上屏文字落到别处、或提交后字段里多出拼音字母），才需要在这里补一行。
+#
+# 三种声明来源，优先级从高到低：
+#   1. 本文件（玩家或作者可改，改完下次启动生效）
+#   2. 模组通过 InputHost 契约自己声明（SIMPLEIME_HOST_CAP_OWNS_TEXT_ENTRY）
+#   3. SimpleIME 内置表（历史兼容，维护者实机确认过的模组）
+#
+# 格式：一行一条，字段用 | 分隔
+#
+#     module | channel | owns_text_entry
+#
+#   module           DLL 文件名（大小写不敏感），必填
+#   channel          engine = 引擎输入队列（模组从 RE::InputEvent 读字符）
+#                    gfx    = Scaleform 字符事件（模组转进自己的 ImGui）
+#                    留空 = 不改变默认判断
+#   owns_text_entry  true  = 该模组自己调 ControlMap::AllowTextInput 持有文本输入计数，
+#                            泄漏治愈器不再清零它
+#                    false = 否，即使内置表认为它是宿主，也按普通泄漏处理
+#                    留空 = 沿用其它来源的判断
+#
+# 以 # 开头的行和空行会被忽略；解析不了的行会在日志里按行号报错并跳过。
+#
+# 示例（默认注释掉；取消注释并改成你的模组名）：
+#
+# quickslot.dll | engine | true
+# myui.dll | gfx |

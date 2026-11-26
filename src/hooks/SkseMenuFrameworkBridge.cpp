@@ -27,6 +27,8 @@
 //
 #include "hooks/SkseMenuFrameworkBridge.h"
 
+#include "hooks/SessionStatus.h"
+
 #include "ImeApp.h"
 #include "RE/B/ButtonEvent.h"
 #include "RE/C/CursorMenu.h"
@@ -93,6 +95,30 @@ constexpr float EVENT_PRIORITY = -1000.0F;
 /// future framework rebuild drifts, the symptom is a silent bridge (no
 /// session-begin log); re-anchor on the user's DLL the same way.
 constexpr std::size_t IMGUI_IO_WANT_TEXT_INPUT_OFFSET = 0xCC;
+
+/// WantTextInput is a bool byte at the hardcoded offset above. A drifted host
+/// build makes this read land on an adjacent field, where garbage is anything
+/// but 0/1 — report it once and read false from then on, so a drifted layout
+/// degrades to a silent bridge (the documented drift symptom) instead of
+/// spawning phantom sessions or anchors from a garbage "true".
+bool ReadWantTextInput(const void *io)
+{
+    static std::atomic<bool> s_wantInputDriftLogged{false};
+    const auto raw = *reinterpret_cast<const volatile std::uint8_t *>(
+        reinterpret_cast<const std::uint8_t *>(io) + IMGUI_IO_WANT_TEXT_INPUT_OFFSET);
+    if (raw <= 1U)
+    {
+        return raw != 0U;
+    }
+    if (!s_wantInputDriftLogged.exchange(true, std::memory_order_acq_rel))
+    {
+        logger::warn(
+            "SKSE Menu Framework io byte at offset {:#x} is {} (not a bool; ABI drift?) — WantTextInput reads stay false this session",
+            IMGUI_IO_WANT_TEXT_INPUT_OFFSET,
+            raw);
+    }
+    return false;
+}
 /// ImGuiIO::ConfigDebugIgnoreFocusLoss (official since 1.89, pre-KeysData so
 /// the offset is not shifted by the DLL's KeysData layout): makes
 /// AddFocusEvent(false) a no-op. Set on the framework's io because SimpleIME
@@ -236,7 +262,7 @@ void InstallPlatformImeDataHook(void *io)
 /// CommitPendingTextEntryEnable instead of dropped.
 constexpr std::uint64_t STALL_TIMEOUT_MS = 3000;
 /// Committed UTF-16 units accepted while waiting for a flush (paste flood cap,
-/// same bound as the Meridian queue).
+/// same bound as the UIPlatform queue).
 constexpr std::size_t MAX_PENDING_UNITS = 8192;
 
 /// lazily-resolved SKSEMenuFramework.dll export surface.
@@ -337,6 +363,14 @@ std::atomic<bool>              s_leaseHeld{false};
 std::atomic<std::uint64_t>     s_lastFrameworkEventMs{0};
 std::mutex                     s_pendingMutex;
 std::deque<char16_t>           s_pending;
+
+// Sticky rival sighting (TMS_SIMEtoSKSEMF): Install() evaluated the exclusion
+// once at kDataLoaded, but a rival DLL can arrive later (injected or
+// late-loading hosts). Both bridges perform the same lease + injection dance,
+// so once the rival is seen no new session may begin and any live one must
+// end — see Tick's throttled re-check.
+std::atomic<bool>              s_rivalPresent{false};
+std::atomic<std::uint64_t>     s_lastRivalCheckMs{0};
 
 // ---- native text-entry lease ------------------------------------------
 // IMPORTANT: go through the engine's AllowTextInput (the address our own
@@ -965,8 +999,7 @@ void UpdateFieldAnchor()
     {
         return;
     }
-    const bool wantsText = *reinterpret_cast<const volatile bool *>(
-        reinterpret_cast<const std::uint8_t *>(io) + IMGUI_IO_WANT_TEXT_INPUT_OFFSET);
+    const bool wantsText = ReadWantTextInput(io);
 
     if (!s_imeDataOffsetReady.load(std::memory_order_acquire))
     {
@@ -984,6 +1017,12 @@ void UpdateFieldAnchor()
 
 void BeginTextInput()
 {
+    if (s_rivalPresent.load(std::memory_order_acquire))
+    {
+        // Rival standoff (see Tick's re-check): never start a session the
+        // standalone bridge must duplicate.
+        return;
+    }
     AcquireTextEntryLease();
     s_sessionBeginMs.store(GetTickCount64(), std::memory_order_release);
     s_imeDisabledAtBegin.store(Ime::Core::State::GetInstance().ImeDisabled(), std::memory_order_release);
@@ -1149,7 +1188,7 @@ void UpdateTextInputState()
     {
         return;
     }
-    const bool rawWants = *reinterpret_cast<const volatile bool *>(reinterpret_cast<const std::uint8_t *>(io) + IMGUI_IO_WANT_TEXT_INPUT_OFFSET);
+    const bool rawWants = ReadWantTextInput(io);
     // Only a want with a live item behind it is a field the IME can type into:
     // after a commit the host keeps WantTextInput set for a frame or two with no
     // active item, and starting a session on that residue grabs the focus for
@@ -1209,10 +1248,12 @@ void UpdateTextInputState()
     }
     if (holds)
     {
+        SessionStatus::Acquire(SessionStatusLogic::Owner::SkseMenuFramework);
         BeginTextInput();
     }
     else
     {
+        SessionStatus::Release(SessionStatusLogic::Owner::SkseMenuFramework, SessionStatusLogic::EndReason::Released);
         EndTextInput();
     }
 }
@@ -1437,6 +1478,13 @@ bool TryResolve()
     {
         return true;
     }
+    if (s_rivalPresent.load(std::memory_order_acquire))
+    {
+        // The rival arrived after Install's one-shot evaluation; Tick latched
+        // the standoff — resolving must not revive this bridge.
+        s_state = SupportState::Standoff;
+        return false;
+    }
     const ScopeFlag resolveInFlight(s_resolveInFlight);
     if (!resolveInFlight.owned())
     {
@@ -1462,7 +1510,7 @@ bool TryResolve()
     const float version = s_api.getVersion();
     if (version + 0.0001F < MIN_FRAMEWORK_VERSION)
     {
-        s_state = SupportState::Failed;
+        s_state = SupportState::TooOld;
         logger::warn("SKSE Menu Framework {:.2f} is too old; {:.2f}+ required for IME input support", version, MIN_FRAMEWORK_VERSION);
         return false;
     }
@@ -1528,11 +1576,12 @@ void Install()
 
     // Mutual exclusion with the standalone TMS_SIMEtoSKSEMF bridge: it performs
     // the very same lease + injection dance, so both active at once would
-    // double-inject every commit (same standoff semantics as
-    // MeridianBridge::Install's rival-plugin check).
+    // double-inject every commit (the same standoff semantics the other
+    // bridges use for a competing plugin).
     if (!BridgeGate::ClearOfRival(L"TMS_SIMEtoSKSEMF.dll", "TMS_SIMEtoSKSEMF",
                                   "SimpleIME's built-in SKSE Menu Framework input support"))
     {
+        s_rivalPresent.store(true, std::memory_order_release);
         s_state = SupportState::Standoff;
         return;
     }
@@ -1557,6 +1606,29 @@ void Tick()
     if (!s_enabled.load(std::memory_order_acquire))
     {
         return;
+    }
+    if (s_sessionActive.load(std::memory_order_acquire))
+    {
+        SessionStatus::Beat(SessionStatusLogic::Owner::SkseMenuFramework);
+    }
+    // Throttled rival re-check: the standalone bridge can arrive after the
+    // one-shot Install() evaluation (injected or late-loading host). The first
+    // sighting announces, ends any live session and latches s_rivalPresent so
+    // neither TryResolve nor BeginTextInput may revive the bridge.
+    if (!s_rivalPresent.load(std::memory_order_acquire))
+    {
+        const auto nowMs = GetTickCount64();
+        if (nowMs - s_lastRivalCheckMs.load(std::memory_order_relaxed) >= RESOLVE_RETRY_MS)
+        {
+            s_lastRivalCheckMs.store(nowMs, std::memory_order_relaxed);
+            if (BridgeGate::RivalLoaded(L"TMS_SIMEtoSKSEMF.dll"))
+            {
+                s_rivalPresent.store(true, std::memory_order_release);
+                logger::warn("TMS_SIMEtoSKSEMF detected; SimpleIME's built-in SKSE Menu Framework input support stands down to avoid double text injection");
+                ForceEndSession();
+                s_state = SupportState::Standoff;
+            }
+        }
     }
     if (!s_apiReady.load(std::memory_order_acquire))
     {
@@ -1637,6 +1709,7 @@ void ForceEndSession()
     const bool wasActive = s_sessionActive.exchange(false, std::memory_order_acq_rel);
     if (wasActive)
     {
+        SessionStatus::Release(SessionStatusLogic::Owner::SkseMenuFramework, SessionStatusLogic::EndReason::Stalled);
         const auto fieldId = s_sessionFieldId.load(std::memory_order_relaxed);
         logger::info(
             "SKSE Menu Framework text session force-ended (held {} ms, {} mouse press(es), {} return/{} escape during the session, "

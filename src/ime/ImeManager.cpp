@@ -3,8 +3,9 @@
 #include "FakeDirectInputDevice.h"
 #include "ImeWnd.hpp"
 #include "RE/ControlMap.h"
+#include "hooks/HostRegistry.h"
 #include "hooks/InputDispatchHook.h"
-#include "hooks/MeridianBridge.h"
+#include "hooks/UIPlatformBridge.h"
 #include "hooks/PrismaBridge.h"
 #include "hooks/ScaleformHook.h"
 #include "imguiex/ErrorNotifier.h"
@@ -108,13 +109,15 @@ auto ImeManager::EnableIme(bool enable) -> Result
     // returns the focus so Prisma's own associated IME context serves any
     // further native typing. The two pipelines never hold the keyboard at the
     // same time. The one remaining stand-down is the fail-safe: PrismaUI is
-    // present but its public V1 API failed to negotiate — there is then no
-    // commit channel into its views, so letting it keep the keyboard (native
-    // composition, visible only through the view's own IME UI if it renders
-    // one) beats fighting it blind.
-    if (enable && m_settings.input.prismaAvoidance && Hooks::PrismaBridge::IsUnavailable())
+    // present but its public V1 API failed to negotiate — no polling, so no
+    // takeover trigger for its views. While the association handshake says a
+    // Prisma session is live, Prisma's own native IME pipeline keeps the
+    // keyboard and our IME stays off (previously this suppressed the IME for
+    // the WHOLE game session on such installs, killing the mod everywhere).
+    if (enable && m_settings.input.prismaAvoidance && Hooks::PrismaBridge::OwnsInput() &&
+        !Hooks::PrismaBridge::ShouldRoute())
     {
-        logger::info("IME enable suppressed: PrismaUI's V1 API is unavailable; its native IME pipeline keeps the keyboard");
+        logger::info("IME enable suppressed: a Prisma session is live but its V1 API is unavailable; Prisma's native IME pipeline keeps the keyboard");
         return Result::SUCCESS;
     }
 
@@ -468,16 +471,32 @@ auto ImeManager::TryFocusIme() -> Result
 
 auto ImeManager::IsShouldEnableIme() const -> bool
 {
-    // A focused Meridian view (CEF) is a text-input target exactly like a
-    // Scaleform text entry: the bridge observes Meridian's public focus API
-    // and this atomic is updated from its TryFocus/Unfocus vtable hooks.
+    // A focused UIPlatform browser (CEF) is a text-input target exactly like a
+    // Scaleform text entry: NirnLabBridge watches the host's public
+    // SetBrowserFocused slot and the bridge's HasFocus() reflects it.
     // A focused Prisma view (PMCM, Outfit Wheeler, ...) likewise: SimpleIME
     // has TAKEN OVER text entry for it (the takeover triggers on the focus
     // transition, because PMCM never leases the text-entry counter), and
     // every WM_NCACTIVATE-style sync must not kill that session just because
     // the counter is closed.
+    if (m_settings.input.prismaAvoidance && Hooks::PrismaBridge::OwnsInput() && !Hooks::PrismaBridge::ShouldRoute())
+    {
+        // Handshake-only Prisma session (V1 API unavailable): Prisma's own
+        // native IME pipeline owns the keyboard, so nothing here may re-enable
+        // over it — not even keepImeOpen.
+        return false;
+    }
+    // A host attached through the InputHost contract makes the same statement a
+    // Scaleform text entry does: its frame tick says "a text field has focus".
+    // It needs no AllowTextInput call of its own, and the answer decays on its own
+    // (500 ms without a tick, or the module unloading), so a dead host cannot keep
+    // the IME on.
+    if (Hooks::HostRegistry::AnyFocusedHost())
+    {
+        return true;
+    }
     return m_settings.input.keepImeOpen || ControlMap::GetSingleton()->HasTextEntry() ||
-           (m_settings.input.meridianSupport && Hooks::MeridianBridge::HasFocus()) ||
+           (m_settings.input.uiPlatformSupport && Hooks::UIPlatformBridge::HasFocus()) ||
            (m_settings.input.prismaAvoidance && Hooks::PrismaBridge::ShouldRoute());
 }
 

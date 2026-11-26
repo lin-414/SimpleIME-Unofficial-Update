@@ -52,23 +52,25 @@ struct StrEntry
     std::string_view key;
     std::string_view zh;
 };
-constexpr std::array<StrEntry, 120> STRINGS{{
+constexpr std::array<StrEntry, 125> STRINGS{{
     {"Settings", "设置"},
     {"Close", "关闭"},
     {"Cancel", "取消"},
     {"Sidebar.InputStatus", "输入与状态"},
     {"Sidebar.Display", "显示与主题"},
     {"Sidebar.FontBuilder", "字体"},
-    {"Sidebar.Advanced", "兼容与高级"},
+    {"Sidebar.UiCompat", "界面兼容性"},
+    {"Sidebar.Advanced", "诊断与维护"},
     {"SaveHint", "更改立即生效，关闭设置时自动保存。"},
     {"Page.InputStatus.Support", "当前状态、日常输入、呼出快捷键。"},
     {"Page.Display.Support", "预览候选布局，并调整界面外观、主题与显示行为。"},
     {"Page.Fonts.Support", "按“搜索、预览、添加、设为默认”的顺序构建字体。"},
-    {"Page.Advanced.Support", "兼容性排查、诊断信息与日志；其余高级配置仍通过 TOML 管理。"},
-    {"Advanced.Troubleshooting", "兼容性排查"},
+    {"Page.UiCompat.Support", "把上屏文字送进其它模组自绘的界面；这些开关在插件加载时读取，改动需重启游戏生效。"},
+    {"Page.Advanced.Support", "故障排查、诊断信息与日志；其余高级配置仍通过 TOML 管理。"},
+    {"Advanced.Troubleshooting", "故障排查"},
     {"Advanced.ConfigTitle", "配置文件中的其他选项"},
     {"Advanced.ConfigPath", "配置文件：interface/SimpleIME/SimpleIME.toml"},
-    {"Advanced.ConfigDescription", "TSF、Meridian／Prisma／SKSE Menu Framework 兼容开关和日志级别已可在设置界面调整；翻译目录等其余选项仍在配置文件中管理，部分项目需重启游戏后生效。"},
+    {"Advanced.ConfigDescription", "上述界面兼容开关已移到「界面兼容性」页，日志级别在「诊断与维护」页；翻译目录等其余选项仍在配置文件中管理，部分项目需重启游戏后生效。"},
     {"Appearance.General", "常规"},
     {"Appearance.CandidateWindow", "候选窗口"},
     {"Appearance.CandidatePreview", "候选窗口预览"},
@@ -139,17 +141,20 @@ constexpr std::array<StrEntry, 120> STRINGS{{
     {"Advanced.TsfFrameworkSupport", "在插件加载时读取。TSF 是现代输入法框架，兼容性更好；仅老旧或精简系统需要 Imm32。"},
     {"Advanced.StateEnabled", "已启用"},
     {"Advanced.StateDisabled", "未启用"},
-    {"Behaviour.Compatibility", "兼容性"},
-    {"Behaviour.MeridianSupport", "Meridian UI 输入支持"},
-    {"Behaviour.MeridianSupportToolTip", "当 Meridian 界面（CEF 渲染，如裁缝店）获得焦点时自动激活 IME，并将上屏文字直接提交到其网页输入框。未安装 MeridianUI.dll 时此选项无效果。修改后需重启游戏生效。"},
+    {"Behaviour.InGame", "游戏内行为"},
+    {"UiCompat.Bridges", "模组界面输入"},
+    {"Behaviour.UIPlatformSupport", "NirnLab UIPlatform 输入支持"},
+    {"Behaviour.UIPlatformSupportToolTip", "当 UIPlatform 界面获得焦点时自动激活 IME，并将上屏文字直接提交到其网页输入框。未安装 NirnLabUIPlatform.dll 时此选项无效果。修改后需重启游戏生效。"},
     {"Behaviour.PrismaAvoidance", "Prisma UI 避让模式"},
-    {"Behaviour.PrismaAvoidanceToolTip", "Prisma 界面（如 Outfit Wheeler）自带原生输入法处理，开启后 SimpleIME 会在其持有键盘焦点期间自动让位，避免两套输入法互相抢占。修改后需重启游戏生效。"},
+    {"Behaviour.PrismaAvoidanceToolTip", "Prisma 界面自带原生输入法处理，开启后 SimpleIME 会在其持有键盘焦点期间自动让位，避免两套输入法互相抢占。修改后需重启游戏生效。"},
     {"Behaviour.SkseMenuFrameworkSupport", "SKSE Menu Framework 输入支持"},
-    {"Behaviour.SkseMenuFrameworkSupportToolTip", "SKSEMF 界面（ImGui 实现，如使用该框架的设置菜单）的文本框聚焦时自动激活 IME，并将上屏中文直接注入输入框。需要 SKSEMenuFramework.dll 3.7 及以上版本。修改后需重启游戏生效。"},
+    {"Behaviour.SkseMenuFrameworkSupportToolTip", "SKSEMF 界面的文本框聚焦时自动激活 IME，并将上屏中文直接注入输入框。需要 SKSEMenuFramework.dll 3.7 及以上版本。修改后需重启游戏生效。"},
     {"Behaviour.ImguiSurfaceInput", "原生 ImGui 界面输入支持"},
-    {"Behaviour.ImguiSurfaceInputToolTip", "部分模组界面（如 Tailor 3.x）用自己的 Dear ImGui 绘制，不走 Scaleform，没有可供我们写入的输入框。开启后，上屏中文改由引擎自己的输入队列投递；若界面声明它自己处理组字（SimpleIME.ImeAware），我们就不再退格补偿。仅在当前文本目标不是 Scaleform 字段时生效。"},
+    {"Behaviour.ImguiSurfaceInputToolTip", "部分模组界面用自己的 Dear ImGui 绘制，不走 Scaleform，没有可供我们写入的输入框。开启后，上屏中文改由引擎自己的输入队列投递；若界面声明它自己处理组字（SimpleIME.ImeAware），我们就不再退格补偿。仅在当前文本目标不是 Scaleform 字段时生效。"},
     {"Behaviour.PauseGameWhileSettingsOpen", "设置窗口打开时暂停游戏"},
     {"Behaviour.PauseGameWhileSettingsOpenToolTip", "默认关闭。开启后，打开 SimpleIME 设置窗会暂停游戏；但 RE::UI 的暂停计数会被一些模组界面当作「自己已失效」的信号（例如 Tailor 3.x 的原生 ImGui 界面），设置窗一开它们就会被关闭。修改后下一次打开设置窗即生效，无需重启。"},
+    {"Behaviour.SuppressInputWhileTyping", "输入时屏蔽游戏输入"},
+    {"Behaviour.SuppressInputWhileTypingToolTip", "文本输入框拥有键盘期间暂停游戏输入流：打字时不再生成任何游戏输入事件，PgUp 等按键不会触发其它模组快捷键（内置替代外部 Typing Mode 模组）。IME 通过自己的窗口接收按键，不受影响。"},
     {"Compat.Active", "已生效"},
     {"Compat.Off", "已停用"},
     {"Compat.Pending", "等待初始化"},
@@ -277,11 +282,12 @@ struct MiniSettings
     bool          keepImeOpen              = false;
     bool          verticalCandidateList    = false;
     bool          autoToggleLanguageBar    = true;
-    bool          meridianSupport          = true;
+    bool          uiPlatformSupport        = true;
     bool          prismaAvoidance          = true;
     bool          skseMenuFrameworkSupport = true;
     bool          imguiSurfaceInput        = true;
     bool          pauseForSettings         = false;
+    bool          suppressInputWhileTyping  = false;
     bool          forceDpiAwareness        = true;
     bool          enableTsf                = true;
     int           posUpdatePolicy          = 2; ///< 0 none / 1 cursor / 2 caret
@@ -295,7 +301,7 @@ struct MiniState
 {
     bool imeOn = true;
     bool focus = false;
-    int  meridianBridge = 5; ///< Hooks::SupportState order: 0 pending .. 5 active
+    int  uiPlatformBridge = 5; ///< Hooks::SupportState order: 0 pending .. 5 active
     int  prismaBridge   = 3; ///< not detected
     int  sksemfBridge   = 5;
 };
@@ -310,6 +316,7 @@ enum class Menu : int
     InputStatus,
     Display,
     FontBuilder,
+    Compatibility,
     Advanced,
 };
 
@@ -330,6 +337,7 @@ private:
     void DrawMockFontPane(const ImVec2 &size);
     void DrawMockFontResultCard(const ImVec2 &size);
     void DrawInputStatus(MiniSettings &settings, const MiniState &state);
+    void DrawCompatibility(MiniSettings &settings, const MiniState &state);
     void DrawAdvanced(MiniSettings &settings);
     void DrawStatusCard(MiniSettings &settings, const MiniState &state);
     void DrawShortcutSection(MiniSettings &settings);
@@ -470,6 +478,7 @@ void MockToolWindow::DrawSidebar()
     item("##NavInputStatus", T("Sidebar.InputStatus"), Menu::InputStatus);
     item("##NavDisplay", T("Sidebar.Display"), Menu::Display);
     item("##NavFontBuilder", T("Sidebar.FontBuilder"), Menu::FontBuilder);
+    item("##NavCompatibility", T("Sidebar.UiCompat"), Menu::Compatibility);
     item("##NavAdvanced", T("Sidebar.Advanced"), Menu::Advanced);
 
     // The save hint lives in the desktop layout too, pinned to the bottom of
@@ -550,6 +559,7 @@ void MockToolWindow::Draw(MiniSettings &settings, const MiniState &state)
                         case Menu::InputStatus: return T("Sidebar.InputStatus");
                         case Menu::Display: return T("Sidebar.Display");
                         case Menu::FontBuilder: return T("Sidebar.FontBuilder");
+                        case Menu::Compatibility: return T("Sidebar.UiCompat");
                         case Menu::Advanced: return T("Sidebar.Advanced");
                     }
                     return T("Sidebar.InputStatus");
@@ -562,6 +572,7 @@ void MockToolWindow::Draw(MiniSettings &settings, const MiniState &state)
                     menuItem(T("Sidebar.InputStatus"), Menu::InputStatus);
                     menuItem(T("Sidebar.Display"), Menu::Display);
                     menuItem(T("Sidebar.FontBuilder"), Menu::FontBuilder);
+                    menuItem(T("Sidebar.UiCompat"), Menu::Compatibility);
                     menuItem(T("Sidebar.Advanced"), Menu::Advanced);
                     ImGuiEx::M3::EndCombo();
                 }
@@ -587,6 +598,7 @@ void MockToolWindow::Draw(MiniSettings &settings, const MiniState &state)
                     case Menu::InputStatus: DrawInputStatus(settings, state); break;
                     case Menu::Display: DrawAppearance(settings); break;
                     case Menu::FontBuilder: DrawFontBuilderPlaceholder(); break;
+                    case Menu::Compatibility: DrawCompatibility(settings, state); break;
                     case Menu::Advanced: DrawAdvanced(settings); break;
                 }
             }
@@ -1244,13 +1256,36 @@ void MockToolWindow::DrawInputStatus(MiniSettings &settings, const MiniState &st
         if (UI::Panels::BeginSettingsCard("##ShortcutCard")) DrawShortcutSection(settings);
         UI::Panels::EndSettingsCard();
 
-        // Port of ToolWindow.cpp's compatibility card: bridge switches plus
-        // install-time captions; bridge states come from MiniState ints.
-        UI::Panels::SectionHeader(T("Behaviour.Compatibility"));
+        // Port of ToolWindow.cpp's in-game card: the two switches that belong
+        // to the input stream itself — neither is a bridge, so there is no
+        // install-time state to caption. The interface bridges moved to their
+        // own page (DrawCompatibility).
+        UI::Panels::SectionHeader(T("Behaviour.InGame"));
+        if (UI::Panels::BeginSettingsCard("##InGameCard"))
+        {
+            (void)UI::Panels::SettingsToggleRow("##PauseForSettings", T("Behaviour.PauseGameWhileSettingsOpen"), T("Behaviour.PauseGameWhileSettingsOpenToolTip"), settings.pauseForSettings, SupportingMeasure());
+            UI::Panels::RowDivider();
+            (void)UI::Panels::SettingsToggleRow("##SuppressInputWhileTyping", T("Behaviour.SuppressInputWhileTyping"), T("Behaviour.SuppressInputWhileTypingToolTip"), settings.suppressInputWhileTyping, SupportingMeasure());
+        }
+        UI::Panels::EndSettingsCard();
+    }
+    ImGui::EndChild();
+}
+
+//! Port of ToolWindow.cpp's interface-compatibility page: bridge switches plus
+//! install-time captions; bridge states come from MiniState ints.
+void MockToolWindow::DrawCompatibility(MiniSettings &settings, const MiniState &state)
+{
+    const auto pageGuard = ImGuiEx::StyleGuard().Color<ImGuiCol_ChildBg>(ImGuiEx::M3::Context::GetM3Styles().Colors()[ColorRole::surface]);
+    if (ImGui::BeginChild("Compatibility", {}, ImGuiEx::ChildFlags().AlwaysUseWindowPadding().AutoResizeY()))
+    {
+        UI::Panels::PageHeader(T("Sidebar.UiCompat"), T("Page.UiCompat.Support"));
+
+        UI::Panels::SectionHeader(T("UiCompat.Bridges"));
         if (UI::Panels::BeginSettingsCard("##CompatibilityCard"))
         {
-            const auto compatRow = [&](const char *strId, bool &value, const std::string_view title, const std::string_view supporting, const int state) {
-                const auto [caption, captionColor] = BridgeCaption(value, state);
+            const auto compatRow = [&](const char *strId, bool &value, const std::string_view title, const std::string_view supporting, const int bridgeState) {
+                const auto [caption, captionColor] = BridgeCaption(value, bridgeState);
                 auto &m3Styles = ImGuiEx::M3::Context::GetM3Styles();
                 const float captionW = UI::Panels::MeasureListText(caption);
                 const float trailing = captionW + m3Styles.GetPixels(M3Spec::dp<12>()) + UI::Panels::SwitchReserve();
@@ -1265,16 +1300,14 @@ void MockToolWindow::DrawInputStatus(MiniSettings &settings, const MiniState &st
                 }
                 if (row.pressed) value = !value;
             };
-            compatRow("##MeridianSupport", settings.meridianSupport, T("Behaviour.MeridianSupport"), T("Behaviour.MeridianSupportToolTip"), state.meridianBridge);
+            compatRow("##UIPlatformSupport", settings.uiPlatformSupport, T("Behaviour.UIPlatformSupport"), T("Behaviour.UIPlatformSupportToolTip"), state.uiPlatformBridge);
             UI::Panels::RowDivider();
             compatRow("##PrismaAvoidance", settings.prismaAvoidance, T("Behaviour.PrismaAvoidance"), T("Behaviour.PrismaAvoidanceToolTip"), state.prismaBridge);
             UI::Panels::RowDivider();
             compatRow("##SkseMenuFrameworkSupport", settings.skseMenuFrameworkSupport, T("Behaviour.SkseMenuFrameworkSupport"), T("Behaviour.SkseMenuFrameworkSupportToolTip"), state.sksemfBridge);
             UI::Panels::RowDivider();
-            // Neither is a bridge, so there is no install-time state to caption.
+            // Not a bridge either: no install-time state to caption.
             (void)UI::Panels::SettingsToggleRow("##ImguiSurfaceInput", T("Behaviour.ImguiSurfaceInput"), T("Behaviour.ImguiSurfaceInputToolTip"), settings.imguiSurfaceInput, SupportingMeasure());
-            UI::Panels::RowDivider();
-            (void)UI::Panels::SettingsToggleRow("##PauseForSettings", T("Behaviour.PauseGameWhileSettingsOpen"), T("Behaviour.PauseGameWhileSettingsOpenToolTip"), settings.pauseForSettings, SupportingMeasure());
         }
         UI::Panels::EndSettingsCard();
     }
@@ -1334,7 +1367,7 @@ void MockToolWindow::DrawAdvanced(MiniSettings &settings)
                 ImGui::SetCursorScreenPos({row.trailingRight - diagReserveW, row.centerY - linkH * 0.5F});
                 if (UI::Panels::TextLink("##CopyDiagnostics", diagCopied ? copiedLabel : diagCopyLabel))
                 {
-                    ImGui::SetClipboardText("SimpleIME 2.4.0\nSKSE 2.2.6\nMeridian UI: active\n...");
+                    ImGui::SetClipboardText("SimpleIME 2.4.0\nSKSE 2.2.6\nNirnLab UIPlatform: 3.3 active\n...");
                     m_diagCopiedAt = static_cast<float>(ImGui::GetTime());
                 }
                 UI::Panels::EndSettingsRow(row);

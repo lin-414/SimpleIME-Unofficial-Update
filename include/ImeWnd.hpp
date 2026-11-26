@@ -152,7 +152,17 @@ public:
     }
 
     //! Must call from IME thread.
-    auto GetActiveLangProfile() const -> const LangProfile & { return m_inputMethodManager->GetActiveLangProfile(); }
+    auto GetActiveLangProfile() const -> const LangProfile &
+    {
+        // TSF-less degraded systems run without the profile manager: report
+        // the display-only stub (a KEYBOARDLAYOUT profile no caller can
+        // activate through this reference).
+        if (m_inputMethodManager == nullptr)
+        {
+            return DEFAULT_LANG_PROFILE;
+        }
+        return m_inputMethodManager->GetActiveLangProfile();
+    }
 
     //! Whether the user's last pick (a TIP or a keyboard layout) is remembered.
     [[nodiscard]] auto HasRememberedInputMethod() const -> bool
@@ -169,10 +179,17 @@ public:
     }
 
     //! Must call from IME thread. Switch to the English keyboard (langid 0x409).
-    auto ActivateEnglishProfile() const -> HRESULT { return m_inputMethodManager->ActivateKeyboardEng(); }
+    auto ActivateEnglishProfile() const -> HRESULT
+    {
+        // TSF-less degraded systems run without the profile manager.
+        return m_inputMethodManager != nullptr ? m_inputMethodManager->ActivateKeyboardEng() : E_FAIL;
+    }
 
     //! Must call from IME thread. Activate the user's first non-English TIP (fallback when nothing was remembered).
-    auto ActivatePreferredImeProfile() const -> HRESULT { return m_inputMethodManager->ActivatePreferredImeProfile(); }
+    auto ActivatePreferredImeProfile() const -> HRESULT
+    {
+        return m_inputMethodManager != nullptr ? m_inputMethodManager->ActivatePreferredImeProfile() : E_FAIL;
+    }
 
     //! Must call from IME thread. Remember the user's configured default input
     //! method ([core] default_input_method). Takes a copy: Settings belongs to the
@@ -227,7 +244,7 @@ public:
 
     /**
      * Service backing this window, for thread-safe snapshots from non-render
-     * threads (MeridianBridge::Tick). Null once teardown started; the snapshot
+     * threads (UIPlatformBridge::Tick). Null once teardown started; the snapshot
      * methods themselves lock the service mutex, so a game-thread call running
      * next to the render thread's Draw() is safe.
      */

@@ -13,7 +13,7 @@
 #include "hooks/HdrOverlay.h"
 #include "hooks/InputDispatchHook.h"
 #include "hooks/InputSuppression.h"
-#include "hooks/MeridianBridge.h"
+#include "hooks/UIPlatformBridge.h"
 #include "hooks/NirnLabBridge.h"
 #include "hooks/PrismaBridge.h"
 #include "misc/freetype/imgui_freetype.h"
@@ -111,6 +111,20 @@ ID3D11DeviceContext    *g_swapChainContext           = nullptr;
 ID3D11RenderTargetView *g_swapChainBackBufferRtv     = nullptr;
 ID3D11Device           *g_swapChainDevice            = nullptr;
 void                   *g_swapChainBackBufferOwner   = nullptr; ///< swapchain the cached RTV was derived from
+std::atomic<bool>       g_swapChainRtvFailureLogged{false}; ///< first missing-view failure already reported
+
+/// The present-hook overlay may only draw into a view of THIS swapchain's
+/// backbuffer. When such a view cannot be produced, the caller must skip the
+/// redraw — painting into whatever target the game left bound is exactly the
+/// swallowed-overlay bug the unconditional pin exists to prevent. Logged once
+/// per failure streak; a successful derive clears the flag.
+void ReportMissingBackBufferView(const char *reason)
+{
+    if (!g_swapChainRtvFailureLogged.exchange(true, std::memory_order_acq_rel))
+    {
+        logger::warn("No usable swapchain backbuffer view ({}); the present-hook overlay skips its redraw until one derives again", reason);
+    }
+}
 
 /// The backbuffer view the present-hook overlay draws into. Re-derived from the
 /// live swapchain whenever the cached one is missing or belongs to a previous
@@ -142,20 +156,30 @@ auto EnsureSwapChainBackBufferRtv(void *swapChain, bool force) -> ID3D11RenderTa
     }
     if (swapChain == nullptr || device == nullptr)
     {
-        return g_swapChainBackBufferRtv;
+        // Return nullptr, never the cache: it belongs to a DIFFERENT swapchain
+        // here, and the caller would pin the game context onto a view of a
+        // buffer that is not the one about to be presented (draws into a dead
+        // buffer, or into another swapchain's backbuffer entirely).
+        ReportMissingBackBufferView("no swapchain/device to derive it from");
+        return nullptr;
     }
     auto            *chain      = static_cast<REX::W32::IDXGISwapChain *>(swapChain);
     ID3D11Texture2D *backBuffer = nullptr;
     if (FAILED(chain->GetBuffer(0, REX::W32::IID_ID3D11Texture2D, reinterpret_cast<void **>(&backBuffer))) || backBuffer == nullptr)
     {
-        return g_swapChainBackBufferRtv;
+        ReportMissingBackBufferView("GetBuffer(0) failed");
+        return nullptr;
     }
     ID3D11RenderTargetView *rtv = nullptr;
     const HRESULT           hr  = device->CreateRenderTargetView(backBuffer, nullptr, &rtv);
     backBuffer->Release();
     if (FAILED(hr) || rtv == nullptr)
     {
-        return g_swapChainBackBufferRtv;
+        // A proxy/ENB-style foreign swapchain can hold buffers our device
+        // cannot view. The stale cache is no substitute (owner mismatch — see
+        // above); report and let the caller skip this frame.
+        ReportMissingBackBufferView("CreateRenderTargetView failed");
+        return nullptr;
     }
     if (g_swapChainBackBufferRtv != nullptr)
     {
@@ -163,12 +187,13 @@ auto EnsureSwapChainBackBufferRtv(void *swapChain, bool force) -> ID3D11RenderTa
     }
     g_swapChainBackBufferRtv   = rtv;
     g_swapChainBackBufferOwner = swapChain;
+    g_swapChainRtvFailureLogged.store(false, std::memory_order_release);
     return rtv;
 }
 
-// SimpleIME's per-frame work (ImGui rendering, MeridianBridge::Tick) is driven
-// from ImeMenu::PostDisplay — but the engine STOPS calling it while a Meridian
-// view holds focus (Meridian renders through its own CEF path; observed in the
+// SimpleIME's per-frame work (ImGui rendering, UIPlatformBridge::Tick) is driven
+// from ImeMenu::PostDisplay — but the engine STOPS calling it while a UIPlatform
+// browser holds focus (the host renders through its own CEF path; observed in the
 // 2026-10-01 debug log: composition events fired, yet zero ImGui frames, no
 // panel and no bridge tick for the whole session). The swapchain present still
 // fires every frame in that state, so it acts as the fallback frame driver.
@@ -247,19 +272,18 @@ void InitializeMessaging()
             // Every SKSE plugin DLL is loaded by now: negotiate Prisma's public
             // focus interface for the avoidance mode (read-only).
             Hooks::PrismaBridge::Install();
-            // NirnLabUIPlatform (the UIPlatform flavor of Meridian) is
-            // negotiated over SKSE messaging, not exports: ask for its
-            // protocol version now, its API pointer at kInputLoaded. The
-            // response installs the UIPlatform focus backend, the primary
-            // Meridian focus source.
+            // NirnLabUIPlatform is negotiated over SKSE messaging, not
+            // exports: ask for its protocol version now, its API pointer at
+            // kInputLoaded. The response installs the focus backend that feeds
+            // the CEF input bridge.
             Hooks::NirnLabBridge::InstallMessaging();
         }
         else if (a_msg->type == SKSE::MessagingInterface::kDataLoaded)
         {
-            // MeridianUI.dll is a SKSE plugin, so it is loaded by now too;
-            // negotiate Meridian.View/1 and observe its focus. This is the
-            // fallback backend — UIPlatform browsers never show up here.
-            Hooks::MeridianBridge::Install();
+            // Latch the CEF input bridge's config gate. Its focus backend was
+            // negotiated above (kPostPostLoad / kInputLoaded); this only arms
+            // the session machinery that consumes the browser focus events.
+            Hooks::UIPlatformBridge::Install();
             // Same for SKSEMenuFramework.dll: detect its exports and register
             // the render-event bridge for its ImGui text fields.
             Hooks::SkseMenuFrameworkBridge::Install();
@@ -427,7 +451,7 @@ void ImeApp::Uninitialize()
     }
     Events::UnInstallEventSinks(); // should safety
     Hooks::WinHooks::Uninstall();  // disarms the wrapper; the trampoline stays for the process lifetime
-    Hooks::MeridianBridge::Uninstall();
+    Hooks::UIPlatformBridge::Uninstall();
     Hooks::PrismaBridge::Uninstall();
     Hooks::SkseMenuFrameworkBridge::Uninstall();
     // Give back the settings window's engine pause before the frame driver that
@@ -803,7 +827,7 @@ void ImeApp::InstallHooks()
     // needed by every self-drawn ImGui host, not just SKSE Menu Framework, so it
     // is installed here rather than from SkseMenuFrameworkBridge::Install.
     Hooks::InputDispatchHook::Install();
-    // The present hook is the fallback frame driver for Meridian sessions
+    // The present hook is the fallback frame driver for UIPlatform sessions
     // (see PresentHook) — safe to install once at startup next to the others.
     if (g_PresentHook == nullptr)
     {
@@ -812,11 +836,11 @@ void ImeApp::InstallHooks()
         g_PresentHook = std::make_unique<Hooks::D3DPresentHookData>(&ImeApp::PresentHook);
         if (g_PresentHook->GetAddress() != 0)
         {
-            logger::debug("Installed D3D present hook (Meridian fallback frame driver)");
+            logger::debug("Installed D3D present hook (UIPlatform fallback frame driver)");
         }
         else
         {
-            logger::error("D3D present hook resolved to address 0; the Meridian fallback frame driver is inert");
+            logger::error("D3D present hook resolved to address 0; the UIPlatform fallback frame driver is inert");
         }
     }
 }
@@ -863,11 +887,11 @@ void ImeApp::PresentHook(std::uint32_t a_unk)
 {
     const auto now = GetTickCount64();
     // The normal PostDisplay frame path owns rendering while it is alive; the
-    // present hook only steps in when it has gone silent (Meridian sessions)
-    // or when a Meridian view needs its per-frame bridge work.
-    const bool meridianSession = Hooks::MeridianBridge::HasFocus() && !Hooks::PrismaBridge::OwnsInput();
+    // present hook only steps in when it has gone silent (UIPlatform sessions)
+    // or when a UIPlatform browser needs its per-frame bridge work.
+    const bool uiPlatformSession = Hooks::UIPlatformBridge::HasFocus() && !Hooks::PrismaBridge::OwnsInput();
     const bool uiFrameStale    = now - g_lastUiFrameMs.load() > PRESENT_FRAME_TAKEOVER_MS;
-    if (meridianSession && uiFrameStale && g_instance != nullptr && g_instance->m_state.IsInitialized() &&
+    if (uiPlatformSession && uiFrameStale && g_instance != nullptr && g_instance->m_state.IsInitialized() &&
         g_ImGuiFrameMutex.try_lock())
     {
         std::lock_guard frameLock(g_ImGuiFrameMutex, std::adopt_lock);
@@ -882,19 +906,19 @@ void ImeApp::PresentHook(std::uint32_t a_unk)
         ImGuiEx::EndFrame();
         ImGuiEx::Render();
         // State-change log only: this would otherwise fire every frame for a
-        // whole Meridian session.
+        // whole UIPlatform session.
         static std::atomic<bool> s_presentDriveAnnounced{false};
         if (!s_presentDriveAnnounced.exchange(true))
         {
-            logger::info("PostDisplay went silent during a Meridian session; the present hook is now driving the frames");
+            logger::info("PostDisplay went silent during a UIPlatform session; the present hook is now driving the frames");
         }
     }
-    // The bridge tick MUST run every frame while a Meridian view is focused:
+    // The bridge tick MUST run every frame while a UIPlatform browser is focused:
     // it captures the focused DOM field and flushes queued composition text.
     // It used to live in ImeMenu::PostDisplay only, which the engine stops
-    // calling during Meridian sessions — committed text sat in the queue
+    // calling during UIPlatform sessions — committed text sat in the queue
     // forever and nothing was captured.
-    Hooks::MeridianBridge::Tick();
+    Hooks::UIPlatformBridge::Tick();
     if (g_PresentHook != nullptr)
     {
         g_PresentHook->Original(a_unk);
@@ -934,7 +958,7 @@ auto ImeApp::SwapChainPresentHook(void *swapChain, std::uint32_t syncInterval, s
     // field was the only thing visible). The real swapchain present is the last
     // draw of the frame; rendering into the backbuffer right before the flip
     // puts our overlay back on top. Gated on the surfaces known to out-draw
-    // PostDisplay so every other surface (Scaleform menus, Meridian, ENB) keeps
+    // PostDisplay so every other surface (Scaleform menus, UIPlatform, ENB) keeps
     // its layering. A declared ImGui host holding the text-entry count is
     // exactly "its menu is open and a field is focused", which is the only
     // moment our overlay has anything to show there.
@@ -948,20 +972,22 @@ auto ImeApp::SwapChainPresentHook(void *swapChain, std::uint32_t syncInterval, s
         // the game left bound on its present path, so pin OUR backbuffer view
         // unconditionally — a foreign target left bound here silently swallowed
         // the on-top re-render (the overlay drew "successfully" into a surface
-        // that never reached the screen).
+        // that never reached the screen). When no view of THIS swapchain can be
+        // produced (a foreign proxy's buffer our device cannot view), skip the
+        // redraw entirely: drawing into the bound target is the very bug this
+        // pin prevents.
         if (g_swapChainContext != nullptr)
         {
-            ID3D11RenderTargetView *rtv = EnsureSwapChainBackBufferRtv(swapChain, /*force=*/false);
-            if (rtv != nullptr)
+            if (ID3D11RenderTargetView *rtv = EnsureSwapChainBackBufferRtv(swapChain, /*force=*/false); rtv != nullptr)
             {
                 g_swapChainContext->OMSetRenderTargets(1, &rtv, nullptr);
+                ImGuiEx::NewFrame();
+                Hooks::HdrOverlay::PrepareFrame();
+                g_instance->m_imeWnd.Draw(g_instance->m_settings);
+                ImGuiEx::EndFrame();
+                ImGuiEx::Render();
             }
         }
-        ImGuiEx::NewFrame();
-        Hooks::HdrOverlay::PrepareFrame();
-        g_instance->m_imeWnd.Draw(g_instance->m_settings);
-        ImGuiEx::EndFrame();
-        ImGuiEx::Render();
     }
     return (*g_swapChainPresentHook)(swapChain, syncInterval, flags);
 }
@@ -1066,7 +1092,7 @@ auto ImeApp::MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) -> 
         case WM_IME_SETCONTEXT:
             // The game window has no associated HIMC while SimpleIME is enabled
             // (DoEnableMod detached it), so this message never actually fires —
-            // the Meridian focus reclaim therefore lives in ImeWnd's
+            // the UIPlatform focus reclaim therefore lives in ImeWnd's
             // WM_KILLFOCUS, which does fire on every steal. Keep the lParam=0
             // suppression for the case another mod re-attaches a context.
             return ::DefWindowProc(hWnd, uMsg, wParam, 0);

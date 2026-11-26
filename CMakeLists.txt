@@ -12,7 +12,7 @@ endif ()
 
 project(
     SimpleIME
-    VERSION 3.3.1
+    VERSION 3.4.0
     DESCRIPTION "Simple IME support for Skyrim"
     LANGUAGES CXX
 )
@@ -109,7 +109,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${JAMIE_MODS_EXTERN_DIR}
     ${IMGUIEX_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${EXTERN_DIR} # vendored UI-framework SDK headers (MeridianUI/, PrismaUI/)
+    ${EXTERN_DIR} # vendored UI-framework SDK headers (PrismaUI/, NirnLabUIPlatform/)
 )
 target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE
     ${DETOURS_INCLUDE_DIRS}
@@ -204,19 +204,12 @@ install(FILES
     COMPONENT doc
 )
 # Two vendored licenses share the basename LICENSE — install(FILES) cannot
-# mix RENAME with multi-file lists, so each gets its own call. The MeridianUI
-# file ships verbatim (GPL-3, as distributed upstream); NirnLab and PrismaUI
-# are renamed only where the bare name would collide.
+# mix RENAME with multi-file lists, so each gets its own call. NirnLab and
+# PrismaUI are renamed only where the bare name would collide.
 install(FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/lucide/Lucide License"
     "${CMAKE_CURRENT_SOURCE_DIR}/extern/PrismaUI/LICENSE.md"
     DESTINATION "third_party"
-    COMPONENT 3rd
-)
-install(FILES
-    "${CMAKE_CURRENT_SOURCE_DIR}/extern/MeridianUI/LICENSE"
-    DESTINATION "third_party"
-    RENAME "MeridianUI-LICENSE"
     COMPONENT 3rd
 )
 install(FILES

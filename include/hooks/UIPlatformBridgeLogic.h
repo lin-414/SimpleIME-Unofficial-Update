@@ -4,10 +4,10 @@
 #include <string>
 #include <string_view>
 
-// Pure, SKSE-free logic of the Meridian bridge, extracted so the session
+// Pure, SKSE-free logic of the UIPlatform bridge, extracted so the session
 // protocol can be unit-tested headless (the .cpp keeps all the Windows/CEF
 // interaction).
-namespace Hooks::MeridianBridgeLogic
+namespace Hooks::UIPlatformBridgeLogic
 {
 /// Outcome of one `window.simpleIMEResult("<id>:<status>")` callback.
 enum class ListenerOutcome
@@ -94,6 +94,36 @@ inline bool TryParsePickPayload(const std::uint64_t expectedSeq, const char *pay
     }
     indexOut = index;
     return true;
+}
+
+/// Extract the page delta from a `<id>:page:-1` / `<id>:page:1` overlay payload
+/// (the DOM page control, which the panel only shows for multi-page lists).
+/// Only one step is accepted: the renderer has no other verb, and a larger value
+/// would have to be bounded by the list anyway.
+inline bool TryParsePagePayload(const std::uint64_t expectedSeq, const char *payload, int &deltaOut)
+{
+    std::string_view rest;
+    if (!TrySplitSessionPrefix(expectedSeq, payload, rest))
+    {
+        return false;
+    }
+    constexpr std::string_view pagePrefix = "page:";
+    if (!rest.starts_with(pagePrefix))
+    {
+        return false;
+    }
+    rest.remove_prefix(pagePrefix.size());
+    if (rest == "-1")
+    {
+        deltaOut = -1;
+        return true;
+    }
+    if (rest == "1" || rest == "+1")
+    {
+        deltaOut = 1;
+        return true;
+    }
+    return false;
 }
 
 /// Encode UTF-16 text as a JS string literal of \uXXXX escapes only: source
@@ -251,4 +281,4 @@ inline bool TryDecodeJsonStringArg(const char *arg, std::string &out)
     }
     return true;
 }
-} // namespace Hooks::MeridianBridgeLogic
+} // namespace Hooks::UIPlatformBridgeLogic

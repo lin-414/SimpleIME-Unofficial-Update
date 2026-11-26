@@ -354,7 +354,7 @@ auto ConvertConfigurationToSettings(const Configuration &config) -> Settings
     // Input
     settings.input.enableUnicodePaste       = config.input.enableUnicodePaste;
     settings.input.keepImeOpen              = config.input.keepImeOpen;
-    settings.input.meridianSupport          = config.input.meridianSupport;
+    settings.input.uiPlatformSupport          = config.input.uiPlatformSupport;
     settings.input.prismaAvoidance          = config.input.prismaAvoidance;
     settings.input.skseMenuFrameworkSupport = config.input.skseMenuFrameworkSupport;
     settings.input.imguiSurfaceInput        = config.input.imguiSurfaceInput;
@@ -436,7 +436,7 @@ auto ConvertSettingsToConfiguration(const Settings &settings) -> Configuration
     // Input
     configuration.input.enableUnicodePaste       = settings.input.enableUnicodePaste;
     configuration.input.keepImeOpen              = settings.input.keepImeOpen;
-    configuration.input.meridianSupport          = settings.input.meridianSupport;
+    configuration.input.uiPlatformSupport          = settings.input.uiPlatformSupport;
     configuration.input.prismaAvoidance          = settings.input.prismaAvoidance;
     configuration.input.skseMenuFrameworkSupport = settings.input.skseMenuFrameworkSupport;
     configuration.input.imguiSurfaceInput        = settings.input.imguiSurfaceInput;

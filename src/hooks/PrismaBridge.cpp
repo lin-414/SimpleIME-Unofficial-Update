@@ -11,12 +11,17 @@
 //   * only the PUBLIC IVPrismaUI1 interface is negotiated, and only its
 //     HasAnyActiveFocus() query is used — no private vtables;
 //   * if PrismaUI.dll is present but the V1 interface cannot be negotiated,
-//     fail safe: treat Prisma as owning the keyboard permanently (SimpleIME's
-//     IME stays off) rather than risk double handling;
+//     there is no focus poll: the IME keeps working everywhere else and only
+//     stands down while Prisma announces a session through the ImeAssociation
+//     handshake (sessions Prisma never announces go undetected). The old
+//     permanent-standdown blanket kept the IME off for the whole game on such
+//     installs, which traded one conflict surface for the entire mod;
 //   * HasAnyActiveFocus may wait on Ultralight — it is only ever called from
 //     the game thread's frame path (Refresh), never from a window procedure.
 //
 #include "hooks/PrismaBridge.h"
+
+#include "hooks/SessionStatus.h"
 
 #include "ImeApp.h"
 #include "core/State.h"
@@ -133,17 +138,29 @@ void Install()
     // number): Prisma returns nullptr if V1 is unsupported.
     const auto request =
         reinterpret_cast<PRISMA_UI_API::RequestPluginAPIFunc>(GetProcAddress(module, "RequestPluginAPI"));
-    s_api = request != nullptr ? static_cast<PRISMA_UI_API::IVPrismaUI1 *>(
-                                     request(PRISMA_UI_API::InterfaceVersion::V1))
-                               : nullptr;
-    s_unavailable    = s_api == nullptr;
-    s_hasActiveFocus = s_unavailable; // fail safe: assume Prisma owns the keyboard
-    s_state          = s_unavailable ? SupportState::Failed : SupportState::Active;
+    // Two distinct failures, two distinct captions: no export at all means the
+    // install is not the PrismaUI build that publishes this interface, while a
+    // null answer from an existing export means the DLL is older than V1.
+    if (request == nullptr)
+    {
+        s_api         = nullptr;
+        s_unavailable = true;
+        s_state       = SupportState::NegotiationFailed;
+        logger::warn(
+            "PrismaUI.dll is present but exports no RequestPluginAPI; focus polling is off and the IME follows "
+            "Prisma's ImeAssociation handshake only (sessions Prisma never announces are not detected; update "
+            "PrismaUI for full avoidance)");
+        return;
+    }
+    s_api         = static_cast<PRISMA_UI_API::IVPrismaUI1 *>(request(PRISMA_UI_API::InterfaceVersion::V1));
+    s_unavailable = s_api == nullptr;
+    s_state       = s_unavailable ? SupportState::TooOld : SupportState::Active;
     if (s_unavailable)
     {
         logger::warn(
-            "PrismaUI.dll is present but its public V1 API is unavailable; SimpleIME will stay out of its way "
-            "(update PrismaUI to restore SimpleIME input)");
+            "PrismaUI.dll is present but its public V1 API is unavailable; focus polling is off and the IME "
+            "follows Prisma's ImeAssociation handshake only (sessions Prisma never announces are not detected; "
+            "update PrismaUI for full avoidance)");
     }
     else
     {
@@ -166,14 +183,27 @@ void Uninstall()
 
 void Refresh()
 {
-    if (!s_enabled.load() || s_api == nullptr)
+    if (!s_enabled.load())
     {
+        return;
+    }
+    if (s_api == nullptr)
+    {
+        // Handshake-only mode (V1 API unavailable): no polling — Prisma's
+        // association messages own the session lifetime (OnAssociationMessage
+        // raises and clears it). Consume the latch here so it cannot stick:
+        // the poll that normally clears it never runs without the API.
+        (void)s_associationLatch.exchange(false, std::memory_order_acq_rel);
         return;
     }
     // Cheap per-frame work first, ahead of the throttled focus query: the
     // field anchor must reflect the cursor at composition start, which can
     // land inside a single 500ms focus-query window.
     TrackFieldAnchor();
+    if (ShouldRoute())
+    {
+        SessionStatus::Beat(SessionStatusLogic::Owner::Prisma);
+    }
 
     const std::uint64_t now = GetTickCount64();
     if (now - s_lastRefreshMs.load() < REFRESH_INTERVAL_MS)
@@ -202,6 +232,14 @@ void Refresh()
         // (see IsShouldEnableIme): focus gained -> the IME takes over; focus
         // lost -> the counter (closed) turns it back off.
         logger::info("Prisma view focus {} — re-evaluating IME state", focus ? "GAINED" : "lost");
+        if (focus)
+        {
+            SessionStatus::Acquire(SessionStatusLogic::Owner::Prisma);
+        }
+        else
+        {
+            SessionStatus::Release(SessionStatusLogic::Owner::Prisma, SessionStatusLogic::EndReason::FocusLost);
+        }
         if (!focus)
         {
             // Session over: drop the anchor (and its click pin) so the next
@@ -224,6 +262,12 @@ void OnAssociationMessage(bool associated)
         // Prisma disassociated its context (input capture released). Re-evaluate
         // instead of latching: the counter path and the next Refresh decide.
         logger::info("PrismaUI disassociated its IME context; re-evaluating IME state");
+        if (s_unavailable)
+        {
+            // Handshake-only mode: no poll will clear the session afterwards,
+            // so the handshake itself must end it.
+            s_hasActiveFocus = false;
+        }
         Ime::ImeController::GetInstance()->SyncImeStateIfReady();
         return;
     }
@@ -237,7 +281,11 @@ void OnAssociationMessage(bool associated)
 
 bool OwnsInput()
 {
-    return s_enabled.load() && (s_unavailable || s_hasActiveFocus.load() || s_associationLatch.load());
+    // Deliberately NOT `|| s_unavailable`: an old PrismaUI without the V1 API
+    // must not claim the keyboard for the whole game. In that mode the session
+    // lives on the association handshake alone (Refresh/OnAssociationMessage
+    // keep it in step without the poll).
+    return s_enabled.load() && (s_hasActiveFocus.load() || s_associationLatch.load());
 }
 
 bool IsUnavailable()

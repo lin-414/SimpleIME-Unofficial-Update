@@ -1,12 +1,11 @@
 //
-// NirnLabUIPlatform (a.k.a. UIPlatform) focus backend for the Meridian
+// NirnLabUIPlatform (a.k.a. UIPlatform) focus backend for the UIPlatform
 // input bridge.
 //
-// UIPlatform-based UIs (e.g. SkipQuestNG) render CEF browsers outside the
-// Meridian.View/1 extension — they negotiate `NL::UI::IUIPlatformAPI` over
-// SKSE messaging, create browsers with AddOrGetBrowser and take the keyboard
-// with IBrowser::SetBrowserFocused. Views created that way never show up in
-// the View/1 TryFocus observer, so this backend watches the UIPlatform side:
+// UIPlatform-based mod UIs (e.g. SkipQuestNG) render CEF browsers: they
+// negotiate `NL::UI::IUIPlatformAPI` over SKSE messaging, create browsers with
+// AddOrGetBrowser and take the keyboard with IBrowser::SetBrowserFocused. This
+// backend is the bridge's only focus source:
 //
 //   1. kPostPostLoad — dispatch RequestVersion (2250), accept the Response
 //      (2251) only from our own sender label; the API major version gates
@@ -33,8 +32,8 @@
 
 #include "ImeApp.h"
 #include "hooks/BridgeGate.h"
-#include "hooks/MeridianBridge.h"
-#include "hooks/MeridianBridgeLogic.h"
+#include "hooks/UIPlatformBridge.h"
+#include "hooks/UIPlatformBridgeLogic.h"
 #include "hooks/NirnLabApi.h"
 #include "hooks/ScopeFlag.h"
 #include "log.h"
@@ -98,8 +97,8 @@ void             HookedSetBrowserFocused(Browser *, bool);
 
 // All hook/negotiation contexts are the game thread (SKSE messaging, and
 // consumer mods calling the API from their menu/game code); the bridge Tick
-// reads only s_focusedBrowser inside MeridianBridge, so the other plain
-// fields here need no atomics. s_state is the exception: MeridianBridge's
+// reads only s_focusedBrowser inside UIPlatformBridge, so the other plain
+// fields here need no atomics. s_state is the exception: UIPlatformBridge's
 // State() (and through it the settings UI and diagnostics) reads it from
 // other threads. The mutex guards the registry against the theoretical
 // non-game-thread API caller.
@@ -337,7 +336,7 @@ void HookedReleaseBrowserHandle(IUIPlatformAPI *self, const BrowserRefHandle han
     // and give our pin back (which may be what finally destroys the browser —
     // the bridge focus state is cleared before this returns).
     logger::info("UIPlatform browser's last external reference was released; ending its session");
-    MeridianBridge::OnBrowserFocusGone(released);
+    UIPlatformBridge::OnBrowserFocusGone(released);
     UnpinBrowser(released);
 }
 
@@ -347,19 +346,19 @@ void HookedSetBrowserFocused(Browser *self, const bool value)
     if (value)
     {
         PinBrowser(self);
-        MeridianBridge::OnBrowserFocused(self);
+        UIPlatformBridge::OnBrowserFocused(self);
     }
     else
     {
-        MeridianBridge::OnBrowserFocusGone(self);
+        UIPlatformBridge::OnBrowserFocusGone(self);
         UnpinBrowser(self);
     }
 }
 
 // ---- page→host listener ----------------------------------------------
 
-// Runs on the host's CEF callback thread (executeInGameThread = false, the
-// same contract as the View/1 named listener). NirnLab serializes each JS
+// Runs on the host's CEF callback thread (executeInGameThread = false).
+// NirnLab serializes each JS
 // argument to a JSON value; our payload is a string literal inside it.
 void OnJsFunctionArgs(const char **args, const int argCount)
 {
@@ -368,11 +367,11 @@ void OnJsFunctionArgs(const char **args, const int argCount)
         return;
     }
     std::string payload;
-    if (!MeridianBridgeLogic::TryDecodeJsonStringArg(args[0], payload))
+    if (!UIPlatformBridgeLogic::TryDecodeJsonStringArg(args[0], payload))
     {
         return;
     }
-    MeridianBridge::OnBackendListenerPayload(payload.c_str());
+    UIPlatformBridge::OnBackendListenerPayload(payload.c_str());
 }
 
 // ---- SKSE messaging (main thread) ------------------------------------
@@ -386,7 +385,7 @@ void OnResponseVersion(const ResponseVersionMessage *version)
     s_apiVersion       = version->apiVersion;
     if (!IsSupportedApiVersion(version->apiVersion))
     {
-        s_state = SupportState::Failed;
+        s_state = SupportState::TooOld;
         logger::warn("NirnLabUIPlatform API version {} is not supported (library {}); the UIPlatform focus backend stays off",
                      s_apiVersionString, s_libVersionString);
         return;
@@ -399,7 +398,7 @@ void OnResponseApi(const ResponseAPIMessage *response)
 {
     if (response->API == nullptr)
     {
-        s_state = SupportState::Failed;
+        s_state = SupportState::NegotiationFailed;
         logger::warn("NirnLabUIPlatform returned a null API pointer; the UIPlatform focus backend stays off");
         return;
     }
@@ -408,6 +407,16 @@ void OnResponseApi(const ResponseAPIMessage *response)
     // slot table is picked from the negotiated version, never assumed.
     s_api = response->API;
     const auto slots = SlotsFor(s_apiVersion);
+    // SlotsFor collapses every major ≥2 into one layout, empirically verified
+    // against 3.3. A later 3.x minor that grows another overload would shift
+    // these slots (major 4+ is refused outright upstream): announce the
+    // assumption loudly so a misdelivery points here first.
+    if (VersionMajor(s_apiVersion) >= 3U && VersionMinor(s_apiVersion) > 3U)
+    {
+        logger::warn(
+            "NirnLabUIPlatform API {} is newer than the empirically verified 3.3 vtable layout; the slot table assumes 3.3 — re-verify if text delivery misbehaves",
+            s_apiVersionString);
+    }
     auto **table = *reinterpret_cast<std::uintptr_t ***>(s_api);
     s_originalAddOrGetBrowser = reinterpret_cast<AddOrGetBrowserFn>(table[slots.addOrGetBrowser]);
     s_originalReleaseBrowserHandle = reinterpret_cast<ReleaseBrowserHandleFn>(table[slots.releaseBrowserHandle]);
@@ -418,7 +427,7 @@ void OnResponseApi(const ResponseAPIMessage *response)
                          reinterpret_cast<std::uintptr_t>(s_originalReleaseBrowserHandle),
                          "IUIPlatformAPI::ReleaseBrowserHandle"))
     {
-        s_state = SupportState::Failed;
+        s_state = SupportState::NegotiationFailed;
         return;
     }
     if (slots.addOrGetBrowserSettings != 0)
@@ -439,7 +448,7 @@ void OnResponseApi(const ResponseAPIMessage *response)
                             reinterpret_cast<std::uintptr_t>(s_originalReleaseBrowserHandle),
                             reinterpret_cast<std::uintptr_t>(&HookedReleaseBrowserHandle),
                             "IUIPlatformAPI::ReleaseBrowserHandle (restore)");
-            s_state = SupportState::Failed;
+            s_state = SupportState::NegotiationFailed;
             return;
         }
     }
@@ -458,7 +467,7 @@ void InstallMessaging()
     {
         return;
     }
-    if (!BridgeGate::ConfigOpen(Ime::ImeApp::GetInstance().GetSettings().input.meridianSupport,
+    if (!BridgeGate::ConfigOpen(Ime::ImeApp::GetInstance().GetSettings().input.uiPlatformSupport,
                                 "UIPlatform focus backend"))
     {
         s_state = SupportState::Off;
@@ -528,7 +537,7 @@ void RequestApi()
     // latched in s_state.
     if (s_state == SupportState::Pending)
     {
-        s_state = SupportState::Failed;
+        s_state = SupportState::NegotiationFailed;
         logger::warn("NirnLabUIPlatform did not answer the API request; the UIPlatform focus backend stays off");
     }
 }

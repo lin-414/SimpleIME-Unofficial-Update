@@ -39,9 +39,10 @@ void OnAssociationMessage(bool associated);
 [[nodiscard]] bool OwnsInput();
 
 /// PrismaUI.dll is present but its public V1 API failed to negotiate. There
-/// is then no reliable focus signal for (nor commit channel into) its views:
-/// the IME must fail safe and stand down, letting Prisma's own native IME
-/// pipeline keep the keyboard.
+/// is then no focus poll: the IME stays available everywhere else and stands
+/// down only while Prisma announces a session through the ImeAssociation
+/// handshake (OwnsInput) — the handshake messages define that session's
+/// lifetime on their own, so no polling is required to end it.
 [[nodiscard]] bool IsUnavailable();
 
 /// True while committed text must be delivered through the game window's

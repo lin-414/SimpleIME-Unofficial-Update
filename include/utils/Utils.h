@@ -19,8 +19,8 @@ inline auto align_to(int value, int alignment) -> int
 
 /// Committed-text strip list shared by the Scaleform and WM_CHAR/ImGui commit
 /// routes: grave would toggle the console when echoed back, and the middle dot
-/// is the CJK list separator the engine treats as a hotkey. (Meridian's DOM
-/// route deliberately does NOT strip — see MeridianBridge::QueueText.)
+/// is the CJK list separator the engine treats as a hotkey. (UIPlatform's DOM
+/// route deliberately does NOT strip — see UIPlatformBridge::QueueText.)
 inline bool ShouldStripCommittedChar(const wchar_t c)
 {
     return c == L'`' || c == L'·';
@@ -45,15 +45,14 @@ inline void HideMenu(const RE::BSFixedString &a_menuName)
 }
 
 /// 把上屏文字投递给当前的文本目标。
-/// @param eraseLetters 组字期间被引擎原样读进字面的可打印字母数，仅在投递走引擎输入
-///        队列时先退格抹掉它们（原生 ImGui 界面没有我们能拦截输入的层次）。
+/// @param eraseLetters 已废弃：组字期的引擎回声现在在分发钩子里被中和（见
+///        CharEchoRegistry），拼音不会进入宿主字面，退格补偿反而会删掉玩家真正写下
+///        的字。参数保留只为调用点不必全部改动，实际恒按 0 处理。
 void SendUiString(std::wstring_view wstringView, std::size_t eraseLetters = 0);
 
-/// 当前文本目标是否为"直读引擎输入队列"的外部 ImGui 宿主（EngineEvents 通道）。判定
-/// 与 SendUiString 的 ImGui-family 投递分支一致，并额外排除桥接路由与设置窗——那些
-/// 时候 SendUiString 会走别的分支，ImeWnd 的直通 WM_CHAR 仍需转发。这类宿主会把引擎
-/// 为同一物理键自己生成的 CharEvent 原样收下（我们拦不到源头），转发直通字符给它们
-/// 就是重复投递，ImeWnd 依此跳过（见 CharDelivery::ShouldForwardPassthroughChar）。
+/// 当前文本目标是否为"直读引擎输入队列"的外部 ImGui 宿主（EngineEvents 通道）。只用于
+/// 选择投递通道（引擎队列 vs GFx 字符事件）——不再用于跳过直通转发：引擎为同一物理键
+/// 自己生成的 CharEvent 现已由分发钩子中和，直通转发是所有宿主唯一的字母来源。
 [[nodiscard]] auto ExternalImGuiHostReadsEngineQueue() -> bool;
 
 /// IME 线程调用：提交回调之后本线程上的第一个 WM_CHAR 就是那个提交按键自己的回显，

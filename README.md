@@ -7,10 +7,10 @@ Korean and other multi-byte languages can be typed in the game console and every
 It continues development from upstream `v2.2.1`: the stuck-IME breakage around mod menus is
 fixed (including upstream's known crash when switching windows via Win+Shift+S during CJK
 composition), the TSF / focus / teardown paths are hardened against crashes and races, and
-IME input is added for the mod UI frameworks upstream does not cover — **Meridian UI** (CEF),
+IME input is added for the mod UI frameworks upstream does not cover — **NirnLabUIPlatform** (CEF),
 **SKSE Menu Framework** (ImGui) and **Prisma UI** (Ultralight).
 
-**Current:** v3.3.1-beta · **Base:** upstream `v2.2.1` (`a2cd39f`) · **License:** GPL-3.0-or-later
+**Current:** v3.4.0-beta · **Base:** upstream `v2.2.1` (`a2cd39f`) · **License:** GPL-3.0-or-later
 
 Generic usage, configuration and build instructions are documented in the
 [upstream README](https://github.com/cyfewlp/SimpleIME#readme) and the fully commented
@@ -25,17 +25,16 @@ render their text fields with web/ImGui frameworks that never touch the Scalefor
 stack; three integrations close that gap. All of them negotiate *public* extension
 interfaces only and are inert when the host DLL is absent.
 
-- **Meridian UI (CEF) input** (`input.meridian_support`, default on). Meridian-based UIs
-  (e.g. Tailor, SkipQuestNG) render through CEF, so Scaleform char-event injection never
-  reaches their text fields. Two backends feed the same session machinery:
-  **NirnLabUIPlatform** (primary) negotiates `NL::UI::IUIPlatformAPI` over SKSE messaging,
-  tracks browsers through the public `AddOrGetBrowser` vtable slot and engages the IME on
-  `SetBrowserFocused` events — covering the UIPlatform-based UIs the older interface cannot
-  see; **Meridian.View/1** (fallback, MeridianUI.dll 1.0-era) hooks the public `TryFocus`
-  slot. Committed text is delivered through an injected JS bridge
+- **NirnLabUIPlatform (CEF) input** (`input.ui_platform_support`, default on). UIPlatform
+  interfaces (e.g. SkipQuestNG) render through CEF, so Scaleform char-event injection never
+  reaches their text fields. The bridge negotiates `NL::UI::IUIPlatformAPI` over SKSE
+  messaging, tracks browsers through the public `AddOrGetBrowser` vtable slot and engages the
+  IME on `SetBrowserFocused` events. Committed text is delivered through an injected JS bridge
   (`document.execCommand('insertText')`), which emits the native `input` events the page
   listens for. Composition and candidates render as a floating panel inside the page,
   mirroring the ImGui candidate window's theme, scale, layout direction and configured font.
+  (Support for the retired **Meridian UI** framework — `MeridianUI.dll` / `Meridian.View/1` —
+  was removed; `meridian_support` in an old config is still honoured as a legacy alias.)
 - **SKSE Menu Framework (ImGui) input** (`input.skse_menu_framework_support`, default on).
   SKSEMF-based mod menus draw their text fields with the ImGui embedded in
   SKSEMenuFramework.dll: those fields never raise the game's text-entry counter, so stock
@@ -123,10 +122,10 @@ On top of that:
   TSF reference per composition session is gone.
 - `SimpleIMETest` configures and builds again (it had been unbuildable since the translator
   moved into the JamieMods submodule). The headless suite has since grown to 48 GoogleTest
-  cases — config round-trip, Meridian + NirnLab ABI and version gates, session protocol and
+  cases — config round-trip, NirnLab ABI and version gates, session protocol and
   JSON-argument decoding, settings converter, SKSEMF session/ASCII-filter decision logic —
-  plus a Node regression test for the embedded Meridian bridge JS
-  (`node test/MeridianBridge.cjs`).
+  plus a Node regression test for the embedded UIPlatform bridge JS
+  (`node test/UIPlatformBridge.cjs`).
 
 ## Upgrades
 
@@ -188,7 +187,7 @@ the usual workaround for the old behavior and is no longer needed.
 
 - CommonLibSSE-NG submodule upgraded 4.10.0 → **10.1.0** with zero API adaptations.
 - A D3D present hook drives the per-frame work (the engine stops calling the menu display
-  path during Meridian sessions), and the first enable of an IME session falls back to the
+  path during UIPlatform sessions), and the first enable of an IME session falls back to the
   user's own non-English TIP when nothing was remembered.
 
 ## Compatibility
@@ -197,10 +196,10 @@ the usual workaround for the old behavior and is no longer needed.
   text-entry lease and inject committed text into the framework's ImGui). SimpleIME disables
   its built-in SKSEMF input when that plugin is present; remove one of the two to avoid
   duplicated functionality.
-- **MeridianUI / NirnLabUIPlatform / PrismaUI / SKSE Menu Framework**: supported through
-  their *public* extension interfaces only; all integrations degrade to no-ops when the
-  DLLs are absent, and UIPlatform API majors outside 1.x–3.x are refused with a log line
-  instead of being hooked blind.
+- **NirnLabUIPlatform / PrismaUI / SKSE Menu Framework**: supported through their *public*
+  extension interfaces only; all integrations degrade to no-ops when the DLLs are absent,
+  and UIPlatform API majors outside 1.x–3.x are refused with a log line instead of being
+  hooked blind.
 
 ## Sync with upstream
 
@@ -216,10 +215,9 @@ git fetch upstream && git merge upstream/main
 - [kkEngine/NirnLabUIPlatform](https://github.com/kkEngine/NirnLabUIPlatform) — vendored
   public API headers under `extern/NirnLabUIPlatform/` for the UIPlatform interface
   negotiation (MIT)
-- [MeridianUI](https://www.nexusmods.com/skyrimspecialedition/mods/141552) and
-  [PrismaUI](https://github.com/mlthethemol/PrismaUI) — vendored SDK headers under
-  `extern/` for the public interface negotiation (their licenses ship in `third_party/`
-  of every release package)
+- [PrismaUI](https://github.com/mlthethemol/PrismaUI) — vendored SDK headers under
+  `extern/` for the public interface negotiation (the license ships in `third_party/` of
+  every release package)
 - [ocornut/imgui](https://github.com/ocornut/imgui),
   [alandtse/CommonLibVR](https://github.com/alandtse/CommonLibVR) (CommonLibSSE-NG) and the
   [JamieMods](https://github.com/lin-414/JamieMods) fork — git submodules
@@ -251,7 +249,7 @@ this program. If not, see <https://www.gnu.org/licenses/>.
 
 Why GPL? This fork links [CommonLibSSE-NG](https://github.com/alandtse/CommonLibSSE-NG),
 which is licensed GPL-3.0-or-later (its `COPYING.txt` is vendored in the
-submodule), and vendors MeridianUI's GPL-3.0 extension header; the combined
-work is therefore distributed under the GNU GPL, version 3 or later. The
+submodule); the combined work is therefore distributed under the GNU GPL,
+version 3 or later. The
 upstream project remains MIT-licensed — its copyright and permission notice
 are retained in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

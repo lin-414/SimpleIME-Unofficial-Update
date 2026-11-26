@@ -6,6 +6,7 @@
 #include "log.h"
 #include "tsf/TsfSupport.h"
 #include "utils/CharDeliveryLogic.h"
+#include "ime/TipProfile.h"
 #include "utils/CompositionScriptLogic.h"
 #include "utils/Utils.h"
 
@@ -35,7 +36,17 @@ namespace
 /// 2026-10-17).
 auto ApplyCompositionScriptEvidence(const TextService &service, const std::wstring_view text) -> void
 {
-    if (!Ime::CompositionScript::ShouldInferFromComposition(PRIMARYLANGID(service.GetInputLanguageId())))
+    // A TIP that publishes its conversion mode makes the inference unnecessary —
+    // and wrong, since it would overwrite the published value. Unknown TIPs keep
+    // the language-based heuristic unchanged (see ime/TipProfileLogic.h).
+    // Both gates, and the capability may only narrow the language gate — a
+    // declared TIP used to bypass it entirely, which ran the ASCII-is-English
+    // inference over a live pinyin composition (see
+    // TipProfiles::ShouldInferFromComposition).
+    const auto tip            = Ime::TipProfiles::Current();
+    const bool languageAllows = Ime::CompositionScript::ShouldInferFromComposition(PRIMARYLANGID(service.GetInputLanguageId()));
+    const bool infer          = Ime::TipProfiles::ShouldInferFromComposition(languageAllows, tip.known, tip.caps);
+    if (!infer)
     {
         return;
     }
@@ -66,7 +77,7 @@ auto ApplyCompositionScriptEvidence(const TextService &service, const std::wstri
             // Google 日本語入力 does not treat as ひらがな: closing the console
             // there and reopening it brought back a mode that did not match what
             // the user had left (in-game report, 2026-10-18).
-            if (!evidence.fullShapeKnown)
+            if (!evidence.fullShapeKnown && (!tip.known || tip.caps.nativeFullShapeOnKana))
             {
                 state.AddConversionModeFlag(Ime::Core::State::ConversionMode::Flags::FULLSHAPE);
             }
@@ -756,15 +767,11 @@ void TextStore::DeliverDirectInsert(const WCHAR *text, ULONG count)
         // the keyboard below it — so delivering here too would type every
         // character twice (the WM_CHAR half of this doubling was 2026-10-24's
         // Tailor rename-field report).
-        if (!Ime::CharDelivery::ShouldForwardPassthroughChar(Ime::Skyrim::ExternalImGuiHostReadsEngineQueue()))
         {
-            logger::debug(
-                "Direct (composition-less) insert of {} unit(s) not delivered: "
-                "the EngineEvents ImGui host already receives the engine's own echo of these keys",
-                inserted.size());
-        }
-        else
-        {
+            // Same reasoning as the WM_CHAR forwarding path: the engine echo this
+            // skip guarded against is neutralized at the dispatch hook
+            // (CharEchoRegistry), so this delivery is the host's only copy.
+            //
             // First delivery of the run at info (this path is the diagnosis for the
             // "nothing appears" report), the rest at debug: direct input arrives one
             // character at a time and would otherwise flood a default-level log.
@@ -790,10 +797,10 @@ void TextStore::DeliverDirectInsert(const WCHAR *text, ULONG count)
             {
                 ch = Ime::Skyrim::NormalizeCapsCaseIfBlockerLoaded(ch);
             }
-            // No erase compensation: where we do deliver, the keys never produced
-            // engine characters (the IME consumed them; they are not in the
-            // composition either) — and where we skip, the engine's echo is the
-            // field's only copy and is left as-is.
+            // No erase compensation needed: the keys never produced engine
+            // characters (the IME consumed them above the engine's poll), and the
+            // dispatch hook now neutralizes the echoes it used to leave behind —
+            // see CharEchoRegistry.
             Ime::Skyrim::SendUiString(delivered);
         }
     }

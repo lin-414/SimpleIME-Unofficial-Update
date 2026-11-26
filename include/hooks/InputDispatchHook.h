@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 namespace Hooks
 {
 /// Owns the single detour on the call that hands one polled input batch from
@@ -19,6 +21,16 @@ public:
     /// Installs the detour once. Safe to call from the game thread at startup; a
     /// failed address resolve leaves every filter inert (pure passthrough).
     static void Install();
+
+    /// Counters for the diagnostics clipboard: how many engine character echoes the
+    /// arbitration neutralized, and how many injected commit characters it let
+    /// through. Monotonic for the process lifetime.
+    struct EchoStats
+    {
+        std::uint64_t neutralized{0};
+        std::uint64_t delivered{0};
+    };
+    [[nodiscard]] static auto EchoStatsSnapshot() -> EchoStats;
 
     /// Marks the moment we moved the Win32 focus — in EITHER direction: to our IME
     /// window when a session starts, and back to the game window when it ends.

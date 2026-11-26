@@ -14,7 +14,7 @@ namespace Hooks::SkseMenuFrameworkBridge
 /// Detect SKSEMenuFramework.dll, register a render-event callback and install
 /// the raw-ASCII input filter. Safe to call when the framework is not
 /// installed (stays off, retried lazily from Tick). Runs on the main thread
-/// (SKSE kDataLoaded, like MeridianBridge::Install).
+/// (SKSE kDataLoaded, like UIPlatformBridge::Install).
 void Install();
 /// Release the text-entry lease and reset session state (the input-dispatch
 /// detour it feeds is owned by Hooks::InputDispatchHook and is never removed —

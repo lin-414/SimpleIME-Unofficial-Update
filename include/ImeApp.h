@@ -123,12 +123,12 @@ public:
     void Uninitialize();
     auto SaveSettings() -> bool;
 
-    /// Fallback frame driver for Meridian sessions: the engine stops calling
-    /// ImeMenu::PostDisplay (the normal ImGui frame source) while a Meridian
+    /// Fallback frame driver for UIPlatform sessions: the engine stops calling
+    /// ImeMenu::PostDisplay (the normal ImGui frame source) while a UIPlatform
     /// view holds focus, so the swapchain present — which still fires every
     /// frame — drives the frame, the bridge tick and the candidate panel.
     /// Installed together with the other hooks; a no-op unless the PostDisplay
-    /// path has gone silent (frame token) and a Meridian session is active.
+    /// path has gone silent (frame token) and a UIPlatform session is active.
     static void PresentHook(std::uint32_t a_unk);
 
     /// The real IDXGISwapChain::Present. PrismaUI renders its Ultralight views

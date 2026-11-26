@@ -1,5 +1,5 @@
 //
-// ABI guard for the NirnLabUIPlatform (UIPlatform) backend of the Meridian
+// ABI guard for the NirnLabUIPlatform (UIPlatform) backend of the UIPlatform
 // bridge.
 //
 // The backend hooks vtable slots of the *published* NirnLabUIPlatformAPI

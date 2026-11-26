@@ -65,7 +65,7 @@ public:
     }
 
     /// Whether the IME currently owns the keyboard: a live text-entry count, a
-    /// focused Meridian/Prisma view, or keepImeOpen. The IME window's
+    /// focused UIPlatform/Prisma view, or keepImeOpen. The IME window's
     /// WM_SETFOCUS handler reads it to tell the focus move the manager made
     /// for a session apart from Windows restoring the re-activated game
     /// window's child focus onto a session-less ImeWnd — the latter must

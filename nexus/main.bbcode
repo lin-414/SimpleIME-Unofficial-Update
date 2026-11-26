@@ -8,10 +8,10 @@
 
 SimpleIME is a SKSE plugin that brings full IME (Input Method Editor) support to Skyrim SE/AE. It intercepts the OS input pipeline, activates your system input method automatically whenever a text field takes focus, and renders the composition string and candidate list natively inside the game with ImGui — so you can type Chinese, Japanese, Korean and other multi-byte languages in the console, in SkyUI search fields, and in every text box your mods expose.
 
-[b]This is the community-maintained continuation[/b] of [url=https://www.nexusmods.com/skyrimspecialedition/mods/140136]cyfewlp's SimpleIME[/url], developed from upstream v2.2.1. On top of the original feature set it adds IME input for modern mod UI frameworks ([b]Meridian UI[/b], [b]SKSE Menu Framework[/b] and [b]Prisma UI[/b]) and for mod menus that draw with their own Dear ImGui, fixes the stuck-IME and window-switching crash bugs, makes the UI sharp on high-DPI displays, and ships a redesigned settings window, language bar and default themes.
+[b]This is the community-maintained continuation[/b] of [url=https://www.nexusmods.com/skyrimspecialedition/mods/140136]cyfewlp's SimpleIME[/url], developed from upstream v2.2.1. On top of the original feature set it adds IME input for modern mod UI frameworks ([b]NirnLab UIPlatform[/b], [b]SKSE Menu Framework[/b] and [b]Prisma UI[/b]) and for mod menus that draw with their own Dear ImGui, fixes the stuck-IME and window-switching crash bugs, makes the UI sharp on high-DPI displays, and ships a redesigned settings window, language bar and default themes.
 
 SimpleIME 是一个SKSE 插件，为上古卷轴5 SE/AE 解锁完整的输入法（IME）支持。它接管系统输入管道，在文本框获得焦点时自动激活系统输入法，并用ImGui 在游戏内原生渲染组字串与候选词窗口——让你能在控制台、SkyUI 搜索框以及一切模组文本框中输入中文、日文、韩文等多字节语言。
-[b]本页面是社区维护的非官方续更版[/b]，基于上游作者cyfewlp 的SimpleIME v2.2.1 继续开发：新增 Meridian UI、SKSE Menu Framework、Prisma UI 三大模组 UI 框架以及自绘 ImGui 模组界面的输入法支持，修复了输入法卡死与切窗崩溃等顽疾，解决了高缩放屏UI 发虚问题，并重做了设置界面、语言栏与默认主题。
+[b]本页面是社区维护的非官方续更版[/b]，基于上游作者cyfewlp 的SimpleIME v2.2.1 继续开发：新增 NirnLab UIPlatform、SKSE Menu Framework、Prisma UI 三大模组 UI 框架以及自绘 ImGui 模组界面的输入法支持，修复了输入法卡死与切窗崩溃等顽疾，解决了高缩放屏UI 发虚问题，并重做了设置界面、语言栏与默认主题。
 [line]
 
 [size=4][color=#00B176][b]Features · 功能[/b][/color][/size]
@@ -30,8 +30,8 @@ SimpleIME 是一个SKSE 插件，为上古卷轴5 SE/AE 解锁完整的输入法
 
 [size=3][b]What this fork adds · 本续更版新增[/b][/size]
 [list]
-[*][color=#CDC2DB]Meridian UI input (CEF)[/color] — Meridian-based UIs (e.g. [b]Tailor[/b]) render through CEF, so game char-events never reach them. SimpleIME notices a Meridian view gaining focus, engages the IME, and delivers committed text through a JS bridge that fires the page's native input events — composition and candidates render as a themed floating panel inside the page.
-[color=#CDC2DB]Meridian UI 输入（CEF）[/color] ——Meridian 界面（如 [b]Tailor[/b]）由 CEF 渲染，游戏字符事件无法到达。SimpleIME 在Meridian 视图获得焦点时自动激活输入法，通过注入的JS 桥提交文字并触发页面原生 input 事件；组字与候选以主题化浮层显示在页面内。[*][color=#CDC2DB]SKSE Menu Framework input (ImGui)[/color] — SKSEMF menus draw their text fields with the framework's own ImGui, which never raises the game's text-entry counter. SimpleIME resolves SKSEMF's public exports, acquires a text-entry lease through the native [i]AllowTextInput[/i] when a field wants text (language bar included), and injects committed characters on the framework's render callback. Plain English typing is untouched. Requires [b]SKSEMenuFramework.dll 3.7+[/b].
+[*][color=#CDC2DB]NirnLab UIPlatform input (CEF)[/color] — UIPlatform interfaces (e.g. [b]SkipQuestNG[/b]) render through CEF, so game char-events never reach them. SimpleIME notices a browser gaining focus, engages the IME, and delivers committed text through a JS bridge that fires the page's native input events — composition and candidates render as a themed floating panel inside the page.
+[color=#CDC2DB]NirnLab UIPlatform 输入（CEF）[/color] ——UIPlatform 界面（如 [b]SkipQuestNG[/b]）由 CEF 渲染，游戏字符事件无法到达。SimpleIME 在浏览器获得焦点时自动激活输入法，通过注入的JS 桥提交文字并触发页面原生 input 事件；组字与候选以主题化浮层显示在页面内。[*][color=#CDC2DB]SKSE Menu Framework input (ImGui)[/color] — SKSEMF menus draw their text fields with the framework's own ImGui, which never raises the game's text-entry counter. SimpleIME resolves SKSEMF's public exports, acquires a text-entry lease through the native [i]AllowTextInput[/i] when a field wants text (language bar included), and injects committed characters on the framework's render callback. Plain English typing is untouched. Requires [b]SKSEMenuFramework.dll 3.7+[/b].
 [color=#CDC2DB]SKSE Menu Framework 输入（ImGui）[/color] ——SKSEMF 界面的文本框使用框架自带 ImGui 绘制，从不触发游戏的文本输入计数。SimpleIME 解析其公开导出，在字段需要输入时经原生[i]AllowTextInput[/i] 取得文本输入租约（语言栏照常出现），并在框架渲染回调中注入上屏文字。纯英文输入完全不受影响。需要[b]SKSEMenuFramework.dll 3.7+[/b]。[*][color=#CDC2DB]Prisma UI input (Ultralight)[/color] — Prisma-based UIs (e.g. [b]PMCM[/b], [b]HeroAvatarHUD[/b], [b]Outfit Wheeler[/b]) render their text fields through Ultralight, which neither stock activation nor Prisma's own helper alone can drive for a full IME session. SimpleIME polls Prisma's public [i]IVPrismaUI1[/i] focus state, engages the IME when a Prisma view gains focus, and commits typed text through the game window's message stream into the focused field; editing keys are forwarded while typing, and the candidate window is kept on top of Prisma's rendering, anchored to the clicked text field. If PrismaUI.dll is present but its API is unavailable, SimpleIME fails safe and leaves IME handling entirely to PrismaUI.
 [color=#CDC2DB]Prisma UI 输入（Ultralight）[/color] ——Prisma 界面（如 [b]PMCM[/b]、[b]HeroAvatarHUD[/b]、[b]Outfit Wheeler[/b]）的文本框由 Ultralight 渲染，仅靠系统激活或 Prisma 自带的输入助手都无法完成完整的输入法会话。SimpleIME 只读查询 Prisma 公开的[i]IVPrismaUI1[/i] 焦点状态，在Prisma 视图获得焦点时自动激活输入法，并将上屏文字经游戏窗口消息流写入当前字段；输入期间转发编辑按键，候选窗始终绘制在Prisma 画面之上并锚定到所点击的文本框。若 PrismaUI.dll 存在但API 不可用，SimpleIME 会完全退避，把输入处理交还给 PrismaUI 以保证安全。[*][color=#CDC2DB]Mod menus with their own ImGui (no framework needed)[/color] — menus that draw with their own Dear ImGui context and never register a game menu (e.g. [b]ModExplorerMenu[/b]) read text from places the game's char events do not reach. SimpleIME routes committed text per surface: the mod menu that answers the engine's own char events takes the commit, and a host known to swallow them blind is fed through its declared channel instead of a guess.
 [color=#CDC2DB]自绘 ImGui 的模组界面（无需框架）[/color] ——用自定义的 Dear ImGui 画菜单、从不注册游戏菜单的模组（如 [b]ModExplorerMenu[/b]）读字的位置与游戏字符事件无关。SimpleIME 按界面路由上屏文字：能收引擎字符事件的那家菜单拿到提交，已知会闷声吞掉字符事件的宿主按其声明通道投递，不再靠猜测。[*][color=#CDC2DB]Candidate pagination[/color] — the self-drawn candidate window gains ‹ / › page arrows and PageUp/PageDown; Up/Down walks the highlighted candidate, Left/Right stay free for the IME's caret inside the pinyin string, and Space/Enter commits the highlighted entry.
@@ -71,10 +71,10 @@ SimpleIME 是一个SKSE 插件，为上古卷轴5 SE/AE 解锁完整的输入法
 [*][b][url=https://www.nexusmods.com/skyrimspecialedition/mods/32444]Address Library for SKSE Plugins[/url][/b] — the all-in-one file covering your runtime.
 [*]A game font covering your language for in-game text (any Chinese/Japanese/Korean font mod). Not required for the IME windows themselves — SimpleIME uses your system fonts, and Font Builder can load any ttf/otf directly.
 [*]Windows 8.1 or newer (TSF; older systems fall back to Imm32 with reduced features).
-[*]Optional, auto-detected: [b]MeridianUI[/b] (Meridian input), [b]SKSEMenuFramework.dll 3.7+[/b] (SKSEMF input), [b]PrismaUI[/b] (Prisma UI input). Everything degrades to a no-op when the DLL is absent.
+[*]Optional, auto-detected: [b]NirnLabUIPlatform[/b] (UIPlatform input), [b]SKSEMenuFramework.dll 3.7+[/b] (SKSEMF input), [b]PrismaUI[/b] (Prisma UI input). Everything degrades to a no-op when the DLL is absent.
 [/list]
 
-[b]上古卷轴 SE/AE 本体与对应版 SKSE、Address Library、一款覆盖你语言的游戏字体Mod（可选装 MeridianUI / SKSEMenuFramework 3.7+ / PrismaUI 以启用对应桥接，缺省自动失效）。[/b]
+[b]上古卷轴 SE/AE 本体与对应版 SKSE、Address Library、一款覆盖你语言的游戏字体Mod（可选装 NirnLabUIPlatform / SKSEMenuFramework 3.7+ / PrismaUI 以启用对应桥接，缺省自动失效）。[/b]
 
 [line]
 
@@ -126,7 +126,7 @@ Bug reports and pull requests are welcome — please include the diagnostics sum
 [list]
 [*][url=https://github.com/cyfewlp/SimpleIME]cyfewlp/SimpleIME[/url] — the base project (MIT). Thank you for the original work.
 [*][url=https://github.com/cashboxs/TMS_SIMEtoSKSEMF]cashboxs/TMS_SIMEtoSKSEMF[/url] — the SKSEMF export surface and callback technique adapted for SKSEMF input (MIT).
-[*][url=https://www.nexusmods.com/skyrimspecialedition/mods/141552]MeridianUI[/url] and [url=https://github.com/mlthethemol/PrismaUI]PrismaUI[/url] — public SDK headers, used read-only.
+[*][url=https://github.com/kkEngine/NirnLabUIPlatform]NirnLabUIPlatform[/url] and [url=https://github.com/mlthethemol/PrismaUI]PrismaUI[/url] — public SDK headers, used read-only.
 [*][url=https://github.com/ocornut/imgui]ocornut/imgui[/url], [url=https://github.com/alandtse/CommonLibVR]CommonLibSSE-NG[/url] (GPL-3.0-or-later — this is why SimpleIME is GPL too), [url=https://github.com/lin-414/JamieMods]JamieMods[/url], [url=https://lucide.dev]Lucide[/url] — see the full list in THIRD-PARTY-NOTICES.md on GitHub.
 [/list]
 

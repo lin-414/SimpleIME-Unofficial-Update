@@ -2,7 +2,7 @@
 
 // Pure, SKSE-free decision logic of the engine input-dispatch hook, extracted so
 // it can be unit-tested headless (the .cpp keeps all the RE/Windows interaction).
-// Same split MeridianBridgeLogic.h / SkseMenuFrameworkBridgeLogic.h use.
+// Same split UIPlatformBridgeLogic.h / SkseMenuFrameworkBridgeLogic.h use.
 namespace Hooks::InputDispatchLogic
 {
 /// Whether this input batch's confirm key (Enter) has to be zeroed before the

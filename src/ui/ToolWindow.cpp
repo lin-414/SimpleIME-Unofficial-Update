@@ -4,7 +4,12 @@
 
 #include "ui/ToolWindow.h"
 
-#include "hooks/MeridianBridge.h"
+#include "hooks/HostRegistry.h"
+#include "hooks/InputDispatchHook.h"
+#include "hooks/SessionStatus.h"
+#include "ime/TipProfile.h"
+#include "utils/ImGuiHostChannel.h"
+#include "hooks/UIPlatformBridge.h"
 #include "hooks/NirnLabBridge.h"
 #include "hooks/PrismaBridge.h"
 #include "hooks/SkseMenuFrameworkBridge.h"
@@ -189,6 +194,7 @@ void ToolWindow::DrawSidebar()
     item("##NavInputStatus", Translate("Settings.Sidebar.InputStatus"), Menu::InputStatus);
     item("##NavDisplay", Translate("Settings.Sidebar.Display"), Menu::Display);
     item("##NavFontBuilder", Translate("Settings.Sidebar.FontBuilder"), Menu::FontBuilder);
+    item("##NavCompatibility", Translate("Settings.Sidebar.UiCompat"), Menu::Compatibility);
     item("##NavAdvanced", Translate("Settings.Sidebar.Advanced"), Menu::Advanced);
 
     ImGui::EndChild();
@@ -232,6 +238,7 @@ void ToolWindow::Draw(Settings &settings)
                         case Menu::InputStatus: return Translate("Settings.Sidebar.InputStatus");
                         case Menu::Display: return Translate("Settings.Sidebar.Display");
                         case Menu::FontBuilder: return Translate("Settings.Sidebar.FontBuilder");
+                        case Menu::Compatibility: return Translate("Settings.Sidebar.UiCompat");
                         case Menu::Advanced: return Translate("Settings.Sidebar.Advanced");
                     }
                     return Translate("Settings.Sidebar.InputStatus");
@@ -251,6 +258,7 @@ void ToolWindow::Draw(Settings &settings)
                     menuItem(Translate("Settings.Sidebar.InputStatus"), Menu::InputStatus);
                     menuItem(Translate("Settings.Sidebar.Display"), Menu::Display);
                     menuItem(Translate("Settings.Sidebar.FontBuilder"), Menu::FontBuilder);
+                    menuItem(Translate("Settings.Sidebar.UiCompat"), Menu::Compatibility);
                     menuItem(Translate("Settings.Sidebar.Advanced"), Menu::Advanced);
                     ImGuiEx::M3::EndCombo();
                 }
@@ -277,6 +285,9 @@ void ToolWindow::Draw(Settings &settings)
                         break;
                     case Menu::InputStatus:
                         DrawMenuInputStatus(settings);
+                        break;
+                    case Menu::Compatibility:
+                        DrawMenuCompatibility(settings);
                         break;
                     case Menu::Advanced:
                         DrawMenuAdvanced(settings);
@@ -547,7 +558,7 @@ auto BridgeStatusCaption(const bool configOn, const Hooks::SupportState state) -
 //! One compatibility row: description + switch like any toggle, plus a
 //! trailing caption reporting the bridge's install-time outcome. A non-empty
 //! detailTooltip recolors the caption as a warning and spells the detail out
-//! on hover (the Meridian row folds two backends into one state).
+//! on hover (for a bridge whose status needs the extra context).
 void DrawCompatibilityRow(
     const char                *strId,
     AtomicBool                &value,
@@ -595,28 +606,12 @@ auto BridgeStateToken(const Hooks::SupportState state) -> std::string_view
         case Hooks::SupportState::Active: return "active";
         case Hooks::SupportState::Standoff: return "conflict";
         case Hooks::SupportState::NotDetected: return "not detected";
-        case Hooks::SupportState::Failed: return "unavailable";
+        case Hooks::SupportState::TooOld: return "too old";
+        case Hooks::SupportState::NegotiationFailed: return "negotiation failed";
         case Hooks::SupportState::Off: return "off";
         case Hooks::SupportState::Pending: return "pending";
     }
     return "unknown";
-}
-
-//! The Meridian row folds the UIPlatform and View/1 backends into one state
-//! (Active when either is live); when a backend failed or stands off next to
-//! a live one, the tooltip spells out both tokens so the split is visible.
-auto MeridianDetailTooltip(
-    const Hooks::SupportState uiPlatform,
-    const Hooks::SupportState view
-) -> std::string
-{
-    using S = Hooks::SupportState;
-    const bool warning = uiPlatform == S::Failed || uiPlatform == S::Standoff || view == S::Failed || view == S::Standoff;
-    if (!warning || uiPlatform == view)
-    {
-        return {};
-    }
-    return std::format("UIPlatform: {}, View/1: {}", BridgeStateToken(uiPlatform), BridgeStateToken(view));
 }
 
 //! The SKSE log file, `<log dir>\<plugin>.log` (cached: the location is fixed
@@ -884,21 +879,62 @@ void ToolWindow::DrawMenuInputStatus(Settings &settings)
             DrawShortcutSection(settings);
         });
 
-        // The input-bridge compatibility switches were TOML-only until now.
-        // Their descriptions are the TOML comments verbatim; the trailing
-        // caption reports what actually happened at install time (see
-        // BridgeStatusCaption) — including "not detected", which explains why
-        // a switch can be on while the feature is silently inactive.
-        Panels::SectionHeader(Translate("Settings.Behaviour.Compatibility"));
+        // The two switches that belong to the input stream itself: neither is
+        // a bridge, so nothing is detected at install time — the pause counter
+        // and the live text-entry count are read every frame instead. The
+        // interface bridges now live on their own page (DrawMenuCompatibility).
+        Panels::SectionHeader(Translate("Settings.Behaviour.InGame"));
+        if (Panels::BeginSettingsCard("##InGameCard"))
+        {
+            (void)Panels::SettingsToggleRow(
+                "##PauseForSettings",
+                Translate("Settings.Behaviour.PauseGameWhileSettingsOpen"),
+                Translate("Settings.Behaviour.PauseGameWhileSettingsOpenToolTip"),
+                settings.input.pauseGameWhileSettingsOpen,
+                SupportingMeasure()
+            );
+            Panels::RowDivider();
+            // Not a bridge either: it is a pure input-stream switch, recognised
+            // every frame from the live text-entry count.
+            (void)Panels::SettingsToggleRow(
+                "##SuppressInputWhileTyping",
+                Translate("Settings.Behaviour.SuppressInputWhileTyping"),
+                Translate("Settings.Behaviour.SuppressInputWhileTypingToolTip"),
+                settings.input.suppressInputWhileTyping,
+                SupportingMeasure()
+            );
+        }
+        Panels::EndSettingsCard();
+    }
+    ImGui::EndChild();
+}
+
+//! The interface-compatibility page: every switch that decides whether committed
+//! text can land in an interface another mod owns. The bridges latch their gate
+//! when they install (game thread, SKSE messaging), so this page exists less to
+//! flip switches than to answer "did it actually hook this time?" — see
+//! BridgeStatusCaption for the wording of each outcome.
+void ToolWindow::DrawMenuCompatibility(Settings &settings)
+{
+    const auto pageGuard = ImGuiEx::StyleGuard().Color<ImGuiCol_ChildBg>(ImGuiEx::M3::Context::GetM3Styles().Colors()[M3Spec::ColorRole::surface]);
+    if (ImGui::BeginChild("Compatibility", {}, ImGuiEx::ChildFlags().AlwaysUseWindowPadding().AutoResizeY()))
+    {
+        Panels::PageHeader(Translate("Settings.Sidebar.UiCompat"), Translate("Settings.Page.UiCompat.Support"));
+
+        // These bridge switches were TOML-only until they moved here. Their
+        // descriptions are the TOML comments verbatim; the trailing caption
+        // reports what actually happened at install time — including "not
+        // detected", which explains why a switch can be on while the feature is
+        // silently inactive.
+        Panels::SectionHeader(Translate("Settings.UiCompat.Bridges"));
         if (Panels::BeginSettingsCard("##CompatibilityCard"))
         {
             DrawCompatibilityRow(
-                "##MeridianSupport",
-                settings.input.meridianSupport,
-                Translate("Settings.Behaviour.MeridianSupport"),
-                Translate("Settings.Behaviour.MeridianSupportToolTip"),
-                Hooks::MeridianBridge::State(),
-                MeridianDetailTooltip(Hooks::NirnLabBridge::State(), Hooks::MeridianBridge::ViewBackendState())
+                "##UIPlatformSupport",
+                settings.input.uiPlatformSupport,
+                Translate("Settings.Behaviour.UIPlatformSupport"),
+                Translate("Settings.Behaviour.UIPlatformSupportToolTip"),
+                Hooks::NirnLabBridge::State()
             );
             Panels::RowDivider();
             DrawCompatibilityRow(
@@ -925,24 +961,6 @@ void ToolWindow::DrawMenuInputStatus(Settings &settings)
                 Translate("Settings.Behaviour.ImguiSurfaceInput"),
                 Translate("Settings.Behaviour.ImguiSurfaceInputToolTip"),
                 settings.input.imguiSurfaceInput,
-                SupportingMeasure()
-            );
-            Panels::RowDivider();
-            (void)Panels::SettingsToggleRow(
-                "##PauseForSettings",
-                Translate("Settings.Behaviour.PauseGameWhileSettingsOpen"),
-                Translate("Settings.Behaviour.PauseGameWhileSettingsOpenToolTip"),
-                settings.input.pauseGameWhileSettingsOpen,
-                SupportingMeasure()
-            );
-            Panels::RowDivider();
-            // Not a bridge either: it is a pure input-stream switch, recognised
-            // every frame from the live text-entry count.
-            (void)Panels::SettingsToggleRow(
-                "##SuppressInputWhileTyping",
-                Translate("Settings.Behaviour.SuppressInputWhileTyping"),
-                Translate("Settings.Behaviour.SuppressInputWhileTypingToolTip"),
-                settings.input.suppressInputWhileTyping,
                 SupportingMeasure()
             );
         }
@@ -1177,11 +1195,42 @@ std::string ToolWindow::BuildDiagnosticsText(const Settings &settings) const
     text += std::format("SKSE {}\n", Ime::Global::g_skseVersion);
     text += std::format("DPI awareness: {}\n", settings.forceDpiAwareness ? "enabled" : "disabled");
     text += std::format("IME framework: {}\n", settings.enableTsf ? "TSF" : "Imm32");
-    text += std::format("Meridian UI: {}\n", BridgeStateToken(Hooks::MeridianBridge::State()));
     text += std::format("NirnLab UIPlatform: {} {}\n", Hooks::NirnLabBridge::VersionDescription(),
                         BridgeStateToken(Hooks::NirnLabBridge::State()));
     text += std::format("Prisma UI: {}\n", BridgeStateToken(Hooks::PrismaBridge::State()));
     text += std::format("SKSE Menu Framework: {}\n", BridgeStateToken(Hooks::SkseMenuFrameworkBridge::State()));
+    text += std::format("{}\n", Hooks::HostRegistry::DiagnosticsLine());
+    text += std::format("{}\n", Ime::TipProfiles::CurrentDescription());
+    Hooks::SessionStatus::Snapshot session{};
+    if (Hooks::SessionStatus::Get(session))
+    {
+        text += std::format("Session: {} active for {} ms (last beat {} ms ago)\n",
+                            Hooks::SessionStatusLogic::OwnerText(session.owner),
+                            session.activeMs,
+                            session.beatAgeMs);
+    }
+    else
+    {
+        text += std::format("Session: none (last end: {})\n",
+                            Hooks::SessionStatusLogic::EndReasonText(session.lastEnd));
+    }
+    // Runtime state behind a report: which surface currently owns typing, whether
+    // an unowned text-entry count is being tolerated, and what the echo filter has
+    // done since launch. These are the fields a mod author needs first.
+    const auto echoStats = Hooks::InputDispatchHook::EchoStatsSnapshot();
+    text += std::format("Echo filter: {} engine echo(es) neutralized, {} commit char(s) delivered\n",
+                        echoStats.neutralized,
+                        echoStats.delivered);
+    text += std::format("External ImGui surface: {}\n", Ime::Skyrim::IsExternalImGuiSurface() ? "yes" : "no");
+    if (Ime::Skyrim::IsExternalImGuiSurface())
+    {
+        text += std::format("ImGui host channel: {}\n",
+                            Ime::Skyrim::CurrentImGuiHostChannel() == Ime::Skyrim::ImGuiHostChannel::EngineEvents
+                                ? "engine input queue"
+                                : "GFx char events");
+    }
+    text += std::format("Text-entry count owned by an ImGui host: {}\n",
+                        Ime::Skyrim::IsTextEntryCountOwnedByImGuiHost() ? "yes" : "no");
 
     std::string configLine = "unknown";
     if (m_configStatus)

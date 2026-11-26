@@ -14,7 +14,8 @@ enum class SupportState
     Off,         ///< disabled by the configuration latched at install time
     Standoff,    ///< a rival plugin owns the same surface; support stays off
     NotDetected, ///< the host DLL was not loaded
-    Failed,      ///< detected but negotiation/initialization failed
+    TooOld,      ///< detected, but older than the interface this build needs
+    NegotiationFailed, ///< detected and new enough, but the interface handshake failed
     Active       ///< negotiated and live
 };
 } // namespace Hooks

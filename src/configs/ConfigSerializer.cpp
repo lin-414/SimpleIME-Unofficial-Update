@@ -11,8 +11,10 @@
 #include <algorithm>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <ios>
 #include <iosfwd>
+#include <iterator>
 #include <string>
 #include <system_error>
 #include <type_traits>
@@ -65,7 +67,10 @@ constexpr auto KEY_AUTO_TOGGLE_LANGUAGE_BAR = "auto_toggle_language_bar";
 constexpr auto KEY_ENABLE_UNICODE_PASTE   = "enable_unicode_paste";
 constexpr auto KEY_KEEP_IME_OPEN          = "keep_ime_open";
 constexpr auto KEY_POS_UPDATE_POLICY      = "pos_update_policy";
-constexpr auto KEY_MERIDIAN_SUPPORT       = "meridian_support";
+constexpr auto KEY_UI_PLATFORM_SUPPORT       = "ui_platform_support";
+// Pre-rename spelling of the same switch (it was meridian_support while the
+// Meridian UI backend still existed); read-only alias, never written.
+constexpr auto KEY_UI_PLATFORM_SUPPORT_LEGACY = "meridian_support";
 constexpr auto KEY_PRISMA_AVOIDANCE       = "prisma_avoidance";
 constexpr auto KEY_SKSEMF_SUPPORT         = "skse_menu_framework_support";
 constexpr auto KEY_IMGUI_SURFACE_INPUT    = "imgui_surface_input";
@@ -136,25 +141,26 @@ auto FormatConfigurationToToml(const Configuration &configuration) -> std::strin
         " 注意: 开启后窗口模式的游戏窗口不再被放大(在缩放屏幕上看起来变小了)，可将游戏内分辨率调到显示器原生分辨率。",
         " 若因此出现兼容性问题(极少数第三方 Mod 的 UI 坐标异常)，可将此项改为 false 恢复原行为。",
     };
-    const Comments meridianSupportComment = {
-        " Meridian UI 输入支持",
-        " 启用后，当 Meridian 界面(CEF 渲染，如 Tailor 裁缝店)获得焦点时自动激活 IME，",
-        " 并将上屏文字直接提交到其网页输入框。未安装 MeridianUI.dll 时此选项无效果。",
+    const Comments uiPlatformSupportComment = {
+        " NirnLab UIPlatform 输入支持",
+        " 启用后，当 UIPlatform 界面(CEF 渲染，如 SkipQuestNG)获得焦点时自动激活 IME，",
+        " 并将上屏文字直接提交到其网页输入框。未安装 NirnLabUIPlatform.dll 时此选项无效果。",
+        " (旧版本的 meridian_support 键仍被读取，仅在缺少本键时生效)",
     };
     const Comments prismaAvoidanceComment = {
         " Prisma UI 避让模式",
-        " Prisma 界面(如 Outfit Wheeler)自带原生输入法处理，此开关打开时 SimpleIME 会在",
+        " Prisma 界面自带原生输入法处理，此开关打开时 SimpleIME 会在",
         " Prisma 界面持有键盘焦点期间自动让位，避免两套输入法互相抢占。关闭后 SimpleIME",
         " 将无视 Prisma(仅在明确知道后果时才建议关闭)。",
     };
     const Comments skseMenuFrameworkSupportComment = {
         " SKSE Menu Framework 输入支持",
-        " 启用后，SKSEMF 界面(ImGui 实现，如使用该框架的设置菜单)的文本框聚焦时自动激活 IME，",
+        " 启用后，SKSEMF 界面的文本框聚焦时自动激活 IME，",
         " 并将上屏中文直接注入输入框。未安装 SKSEMenuFramework.dll(或版本低于 3.7)时此选项无效果。",
     };
     const Comments imguiSurfaceInputComment = {
         " 原生 ImGui 界面输入支持",
-        " 部分模组界面(如 Tailor 3.x、ModExplorerMenu)用自己的 Dear ImGui 直接画在画面里，",
+        " 部分模组界面用自己的 Dear ImGui 直接画在画面里，",
         " 不走 Scaleform，因此没有可供我们写入的输入框。这类界面收字有两条互不相通的通道：",
         " 一类把 Scaleform 字符事件转进自己的 ImGui(Modex)，另一类只读引擎输入事件(Tailor)。",
         " 认出这类界面后 SimpleIME 会先问它收哪条，再按对应通道投递上屏文字；走引擎通道的",
@@ -234,7 +240,7 @@ auto FormatConfigurationToToml(const Configuration &configuration) -> std::strin
         {KEY_ENABLE_UNICODE_PASTE, configuration.input.enableUnicodePaste},
         {KEY_KEEP_IME_OPEN,        configuration.input.keepImeOpen       },
         {KEY_POS_UPDATE_POLICY,    configuration.input.posUpdatePolicy   },
-        {KEY_MERIDIAN_SUPPORT,     {configuration.input.meridianSupport, meridianSupportComment}},
+        {KEY_UI_PLATFORM_SUPPORT,  {configuration.input.uiPlatformSupport, uiPlatformSupportComment}},
         {KEY_PRISMA_AVOIDANCE,     {configuration.input.prismaAvoidance, prismaAvoidanceComment}},
         {KEY_SKSEMF_SUPPORT,       {configuration.input.skseMenuFrameworkSupport, skseMenuFrameworkSupportComment}},
         {KEY_IMGUI_SURFACE_INPUT,  {configuration.input.imguiSurfaceInput, imguiSurfaceInputComment}},
@@ -371,7 +377,13 @@ auto ParseConfigurationFromToml(toml::value &rawToml, std::vector<std::string> *
         apply(input, KEY_ENABLE_UNICODE_PASTE, config.input.enableUnicodePaste);
         apply(input, KEY_KEEP_IME_OPEN, config.input.keepImeOpen);
         apply(input, KEY_POS_UPDATE_POLICY, config.input.posUpdatePolicy);
-        apply(input, KEY_MERIDIAN_SUPPORT, config.input.meridianSupport);
+        apply(input, KEY_UI_PLATFORM_SUPPORT, config.input.uiPlatformSupport);
+        if (!input.contains(KEY_UI_PLATFORM_SUPPORT))
+        {
+            // Honour a config written before the rename: the switch used to be
+            // meridian_support, and a user who turned it off must stay off.
+            apply(input, KEY_UI_PLATFORM_SUPPORT_LEGACY, config.input.uiPlatformSupport);
+        }
         apply(input, KEY_PRISMA_AVOIDANCE, config.input.prismaAvoidance);
         apply(input, KEY_SKSEMF_SUPPORT, config.input.skseMenuFrameworkSupport);
         apply(input, KEY_IMGUI_SURFACE_INPUT, config.input.imguiSurfaceInput);
@@ -385,6 +397,38 @@ auto ParseConfigurationFromToml(toml::value &rawToml, std::vector<std::string> *
         *ignoredKeysOut = std::move(ignoredKeys);
     }
     return config;
+}
+
+/// A config that failed to parse is about to be replaced by the defaults on
+/// the next save (the conversion-mode stamp saves every session). Preserve
+/// the raw bytes beside it so hand edits can be recovered — encoding is the
+/// usual culprit (a GBK Notepad edit is what toml++ must reject).
+void BackupUnparseableConfiguration(const std::filesystem::path &filePath)
+{
+    try
+    {
+        std::ifstream file(filePath, std::ios::binary);
+        if (!file)
+        {
+            return;
+        }
+        const std::string raw{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>{}};
+        std::filesystem::path backupPath = filePath;
+        backupPath += ".broken.bak";
+        std::ofstream backup(backupPath, std::ios::binary | std::ios::trunc);
+        if (!backup)
+        {
+            logger::warn("Could not open {} to preserve the unparseable configuration", backupPath.generic_string());
+            return;
+        }
+        backup.write(raw.data(), static_cast<std::streamsize>(raw.size()));
+        logger::warn("The unparseable configuration was preserved at {} before the defaults take over on the next save",
+                     backupPath.generic_string());
+    }
+    catch (const std::exception &e)
+    {
+        logger::warn("Unparseable-configuration backup failed: {}", e.what());
+    }
 }
 } // namespace
 
@@ -457,6 +501,7 @@ auto LoadConfiguration(const std::filesystem::path &filePath) -> Configuration
     catch (toml::exception &exception)
     {
         logger::error("Parse configuration failed! Fallback to default configuration: {}", exception.what());
+        BackupUnparseableConfiguration(filePath);
     }
     return GetDefaultConfiguration();
 }

@@ -50,8 +50,8 @@ struct Configuration
         bool        enableUnicodePaste;
         bool        keepImeOpen;
         std::string posUpdatePolicy;
-        /// IME input support for Meridian UI (CEF) views (e.g. Tailor).
-        bool        meridianSupport;
+        /// IME input support for NirnLabUIPlatform (CEF) interfaces (e.g. SkipQuestNG).
+        bool        uiPlatformSupport;
         /// Stand down while a Prisma UI (Ultralight, native IME) owns the keyboard.
         bool        prismaAvoidance;
         /// IME input support for SKSE Menu Framework (ImGui) text fields.
@@ -154,7 +154,7 @@ constexpr auto GetDefaultConfiguration() -> Configuration
                                           .errorDisplayDuration  = 10,
                                           .verticalCandidateList = false,
                                           .autoToggleLanguageBar = true},
-        .input = {.enableUnicodePaste = true, .keepImeOpen = false, .posUpdatePolicy = "", .meridianSupport = true, .prismaAvoidance = true, .skseMenuFrameworkSupport = true, .imguiSurfaceInput = true, .pauseGameWhileSettingsOpen = false, .suppressInputWhileTyping = true, .lastNativeConversion = true, .lastConversionMode = -1}
+        .input = {.enableUnicodePaste = true, .keepImeOpen = false, .posUpdatePolicy = "", .uiPlatformSupport = true, .prismaAvoidance = true, .skseMenuFrameworkSupport = true, .imguiSurfaceInput = true, .pauseGameWhileSettingsOpen = false, .suppressInputWhileTyping = true, .lastNativeConversion = true, .lastConversionMode = -1}
     };
 }
 

@@ -40,7 +40,7 @@ public:
     static auto Focus(HWND hwnd) -> bool;
 
     /// The enable decision every sync path runs: a live text-entry count, a
-    /// focused Meridian/Prisma view, or keepImeOpen. Public because the IME
+    /// focused UIPlatform/Prisma view, or keepImeOpen. Public because the IME
     /// window's WM_SETFOCUS guard re-evaluates it where the focus lands — see
     /// ImeController::ShouldImeOwnKeyboard.
     auto IsShouldEnableIme() const -> bool;

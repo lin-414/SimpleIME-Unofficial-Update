@@ -18,11 +18,15 @@
 #include "RE/U/UIMessageQueue.h"
 #include "RE/ControlMap.h"
 #include "core/State.h"
-#include "hooks/MeridianBridge.h"
+#include "hooks/HostDeclarations.h"
+#include "hooks/HostDeclarationsLogic.h"
+#include "hooks/HostRegistry.h"
+#include "hooks/UIPlatformBridge.h"
 #include "hooks/PrismaBridge.h"
 #include "hooks/SkseMenuFrameworkBridge.h"
 #include "menu/MenuNames.h"
 #include "utils/CharDeliveryLogic.h"
+#include "utils/CharEchoRegistry.h"
 #include "utils/ImGuiHostChannel.h"
 #include "utils/InputFocusAnchor.h"
 #include "WCharUtils.h"
@@ -53,7 +57,10 @@ using ScaleformMessageCreator = RE::BSTDerivedCreator<RE::BSUIScaleformData, RE:
 struct PendingCommit
 {
     std::wstring text;
-    std::size_t  eraseLetters{}; ///< 组字期间被引擎原样读进字面的拼音字母数
+    /// Published pinned to 0 since T1: the pinyin an EngineEvents host used to read
+    /// into its literal is now neutralized before any sink sees it
+    /// (CharEchoRegistry), so a backspace here can only delete real text.
+    std::size_t  eraseLetters{};
     std::uint64_t seq{};         ///< 入队序号，用来把提交按键回显绑到它所属的那一条上
     /// 还在等这条提交自己的"提交按键回显"（见 NoteCommitKeyEcho）。回显只认领一次；
     /// 用序号也找不到这条时（已经投完了）就作废——宁可少抹一个字符，不能多抹。
@@ -113,11 +120,11 @@ auto Send(RE::BSUIScaleformData *scaleformData, const uint32_t code, RE::UIMessa
 auto ExternalImGuiHostReadsEngineQueue() -> bool
 {
     const auto &settings = ImeApp::GetInstance().GetSettings();
-    // 与下方 SendUiString 的路由同构：桥接路由（Meridian/Prisma/SKSEMF）各自认领文本
+    // 与下方 SendUiString 的路由同构：桥接路由（UIPlatform/Prisma/SKSEMF）各自认领文本
     // 时 SendUiString 不会走到引擎输入队列分支，这里也必须让位，否则 ImeWnd 的直通
     // WM_CHAR 会被错误跳过、桥接通道断粮。
     return !settings.runtimeData.toolWindowShowing && settings.input.imguiSurfaceInput &&
-           !Hooks::MeridianBridge::ShouldRoute() && !Hooks::PrismaBridge::ShouldRoute() &&
+           !Hooks::UIPlatformBridge::ShouldRoute() && !Hooks::PrismaBridge::ShouldRoute() &&
            !Hooks::SkseMenuFrameworkBridge::ShouldRoute() &&
            g_externalImGuiSurface.load(std::memory_order_acquire) &&
            CurrentImGuiHostChannel() == ImGuiHostChannel::EngineEvents;
@@ -131,7 +138,7 @@ void SendUiString(std::wstring_view wstringView, std::size_t eraseLetters)
 
     // While our own ToolWindow (the settings overlay) is showing, it is the
     // text target: the bridge routes below would steal its keystrokes into an
-    // underlying mod view (PMCM search box, Meridian DOM field, SKSEMF ImGui
+    // underlying mod view (PMCM search box, UIPlatform DOM field, SKSEMF ImGui
     // field). Fall through to the Scaleform fallback, which feeds ImeMenu's
     // ImGui via its own char events. The flag is written on the render thread
     // and read here on the IME thread; a one-frame staleness only misroutes a
@@ -140,13 +147,21 @@ void SendUiString(std::wstring_view wstringView, std::size_t eraseLetters)
 
     if (!toolWindowShowing)
     {
-        // Meridian views (CEF) live outside the menu stack: GFx char events never
-        // reach their DOM fields. While a Meridian view is focused, hand the text
+        // Hosts that announced themselves through the public InputHost contract
+        // come first: their focus statement is authoritative, and they are the
+        // only target that needs no per-framework code.
+        if (Hooks::HostRegistry::RouteText(wstringView))
+        {
+            return;
+        }
+
+        // UIPlatform browsers (CEF) live outside the menu stack: GFx char events
+        // never reach their DOM fields. While one is focused, hand the text
         // to the bridge instead — it queues here (IME thread) and commits into
         // the focused DOM field from the game thread's frame tick.
-        if (Hooks::MeridianBridge::ShouldRoute())
+        if (Hooks::UIPlatformBridge::ShouldRoute())
         {
-            Hooks::MeridianBridge::QueueText(wstringView);
+            Hooks::UIPlatformBridge::QueueText(wstringView);
             return;
         }
 
@@ -185,8 +200,15 @@ void SendUiString(std::wstring_view wstringView, std::size_t eraseLetters)
             // 界面自己丢弃了组字期的原始字母，就绝不能再去退格——那会删掉玩家
             // 真正写下的文字。同理，提交键回显也不能算进它的退格数（那条提交压根
             // 不需要退格），否则同样删到玩家的字。
-            const bool        hostDropsPreedit = g_imeAwareHost.load(std::memory_order_acquire);
-            const std::size_t erase            = hostDropsPreedit ? 0 : eraseLetters;
+            const bool hostDropsPreedit = g_imeAwareHost.load(std::memory_order_acquire);
+            // No erase compensation is needed any more. The dispatch hook now
+            // neutralizes the engine's own echoes of the composition keys while
+            // the IME owns the keyboard (see CharEchoRegistry), so the pinyin
+            // never reaches the host's literal in the first place. Erasing here
+            // would delete text the player actually typed — the exact failure the
+            // erase bookkeeping was written to avoid.
+            (void)eraseLetters;
+            const std::size_t erase = 0;
             {
                 const std::lock_guard lock(g_commitMutex);
                 PendingCommit item{text, erase, g_nextCommitSeq++};
@@ -438,20 +460,97 @@ auto DeclaredCountOwnerOf(const std::string &moduleLeaf) -> const DeclaredCountO
     return nullptr;
 }
 
-auto DeclaredOwnerOfCaller(const void *callerAddress) -> const DeclaredCountOwner *
+enum class CallerOwnerKind : std::uint8_t
 {
+    EngineOrSelf, ///< 原版菜单或本插件：菜单栈上有代表，治愈器照旧工作
+    Unlisted,     ///< 第三方模块且没有声明：可能是不配对泄漏，治愈器照旧清零
+    Declared,     ///< 内置表或 InputHost 契约声明：治愈器让路
+};
+
+struct CallerOwner
+{
+    CallerOwnerKind kind{CallerOwnerKind::EngineOrSelf};
+    int             channel{-1};
+    std::string     moduleLeaf;
+};
+
+/// 判定"这次 AllowTextInput 是谁认领的"。两处声明来源共用同一个结论：
+///  1）内置表 kDeclaredCountOwners（历史兼容，维护者实机确认过的宿主）；
+///  2）InputHost 契约里宿主自己声明的 SIMPLEIME_HOST_CAP_OWNS_TEXT_ENTRY。
+/// 第二条是 T5 的核心：一个改名的模组（quickslot 换了 DLL 名、或任何新自绘界面）接入
+/// 契约后就不必再等 SimpleIME 发版——它自己说"这个计数我持有"，治愈器便不再清零。
+auto ClassifyCaller(const void *callerAddress) -> CallerOwner
+{
+    CallerOwner   owner;
     const HMODULE module = ModuleOf(callerAddress);
-    if (module == nullptr)
+    if (module == nullptr || module == GetModuleHandleW(nullptr) ||
+        module == ModuleOf(reinterpret_cast<const void *>(&ClassifyCaller)))
     {
-        return nullptr;
+        return owner;
     }
-    // 引擎自己（原版菜单）由菜单栈代表，我们自己的计数由 SKSEMF 桥的租约代表：只有
-    // "模组自己的 ImGui 界面"这一类需要在这里认出来。
-    if (module == GetModuleHandleW(nullptr) || module == ModuleOf(reinterpret_cast<const void *>(&DeclaredOwnerOfCaller)))
+    owner.moduleLeaf = Lower(ModuleLeafName(module));
+
+    // Lowest precedence first, then let the higher sources override: the channel is
+    // carried along because hosts.toml may override only that.
+    bool declared = false;
+    int  channel  = -1;
+
+    if (const auto *builtin = DeclaredCountOwnerOf(owner.moduleLeaf); builtin != nullptr)
     {
-        return nullptr;
+        declared = true;
+        channel  = static_cast<int>(builtin->channel);
     }
-    return DeclaredCountOwnerOf(Lower(ModuleLeafName(module)));
+    if (Hooks::HostRegistry::DeclaresTextEntryOwnership(owner.moduleLeaf))
+    {
+        declared = true;
+        if (!Hooks::HostRegistry::DeclaredChannel(owner.moduleLeaf, channel))
+        {
+            channel = static_cast<int>(ImGuiHostChannel::EngineEvents);
+        }
+    }
+
+    // hosts.toml is the user or author override: it can grant ownership, deny it
+    // (a module the player knows is not a host), or only repoint the channel.
+    Hooks::HostDeclarationsLogic::Entry userEntry{};
+    if (Hooks::HostDeclarations::Lookup(owner.moduleLeaf, userEntry))
+    {
+        if (userEntry.ownsTextEntry == 0)
+        {
+            declared = false;
+        }
+        else if (userEntry.ownsTextEntry == 1)
+        {
+            declared = true;
+        }
+        if (userEntry.channel >= 0)
+        {
+            channel = userEntry.channel;
+        }
+    }
+
+    if (!declared)
+    {
+        owner.kind = CallerOwnerKind::Unlisted;
+        return owner;
+    }
+    owner.kind    = CallerOwnerKind::Declared;
+    owner.channel = channel >= 0 ? channel : static_cast<int>(ImGuiHostChannel::EngineEvents);
+    return owner;
+}
+
+/// 未声明的第三方认领只报一次（每个模块一次）：这是给下一次排查留下的线索——
+/// 日志里出现它，就说明那个模组要么该接契约，要么真的是忘了解除。
+void NoteUnlistedCaller(const std::string &moduleLeaf)
+{
+    static std::mutex          s_mutex;
+    static std::unordered_map<std::string, bool> s_seen;
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    if (s_seen.emplace(moduleLeaf, true).second)
+    {
+        logger::debug(
+            "Text-entry count claimed by unlisted module {}: the leak healer still owns it (declare it in the built-in table or through the InputHost contract to keep the healer off)",
+            moduleLeaf);
+    }
 }
 
 //! 通道的当前值：声明宿主的声明，或没有声明宿主时的默认值（EngineEvents，即这个特性
@@ -678,7 +777,7 @@ void NoteTextEntryCountChange(const void *callerAddress, const bool allow, const
     if (!allow)
     {
         const bool ownerReleased = g_declaredCountOwnerChannel.load(std::memory_order_acquire) != 0 &&
-                                   DeclaredOwnerOfCaller(callerAddress) != nullptr;
+                                   ClassifyCaller(callerAddress).kind == CallerOwnerKind::Declared;
         if (count == 0 || ownerReleased)
         {
             g_declaredCountOwnerChannel.store(0, std::memory_order_release);
@@ -686,17 +785,24 @@ void NoteTextEntryCountChange(const void *callerAddress, const bool allow, const
         return;
     }
 
-    const auto *declared = DeclaredOwnerOfCaller(callerAddress);
-    const int   encoded  = declared != nullptr ? static_cast<int>(declared->channel) + 1 : 0;
-    if (g_declaredCountOwnerChannel.exchange(encoded, std::memory_order_acq_rel) != encoded && declared != nullptr)
+    const CallerOwner owner   = ClassifyCaller(callerAddress);
+    const int         encoded = owner.kind == CallerOwnerKind::Declared ? owner.channel + 1 : 0;
+    if (g_declaredCountOwnerChannel.exchange(encoded, std::memory_order_acq_rel) != encoded)
     {
-        logger::info(
-            "Text-entry count claimed by declared ImGui host {} -> {} delivery; no menu on the stack owns it, so the leak healer yields",
-            declared->moduleLeaf,
-            declared->channel == ImGuiHostChannel::Scaleform ? "GFx" : "engine input queue");
-        // 让下一次探测按这个宿主的声明重判通道（见 DecideChannel）：被探测缓存的结论可能
-        // 来自上一个界面，而这里的认领正是"界面换人了"的信号。
-        InvalidateImGuiHostChannel();
+        if (owner.kind == CallerOwnerKind::Declared)
+        {
+            logger::info(
+                "Text-entry count claimed by declared ImGui host {} -> {} delivery; no menu on the stack owns it, so the leak healer yields",
+                owner.moduleLeaf,
+                owner.channel == static_cast<int>(ImGuiHostChannel::Scaleform) ? "GFx" : "engine input queue");
+            // 让下一次探测按这个宿主的声明重判通道（见 DecideChannel）：被探测缓存的结论可能
+            // 来自上一个界面，而这里的认领正是"界面换人了"的信号。
+            InvalidateImGuiHostChannel();
+        }
+        else if (owner.kind == CallerOwnerKind::Unlisted && !owner.moduleLeaf.empty())
+        {
+            NoteUnlistedCaller(owner.moduleLeaf);
+        }
     }
 }
 
@@ -871,6 +977,7 @@ void DrainPendingCommittedText()
                                            (static_cast<std::uint32_t>(item.text[consumed]) - 0xDC00U);
                     ++consumed;
                     queue->AddCharEvent(codePoint);
+                    NoteInjectedChar(codePoint);
                     ++pushed;
                 }
                 continue;
@@ -879,7 +986,9 @@ void DrainPendingCommittedText()
             {
                 continue;
             }
-            queue->AddCharEvent(static_cast<std::uint32_t>(first));
+            const auto codePoint = static_cast<std::uint32_t>(first);
+            queue->AddCharEvent(codePoint);
+            NoteInjectedChar(codePoint);
             ++pushed;
         }
     }
@@ -922,11 +1031,14 @@ void NoteCommitKeyEcho(const std::uint32_t charCode)
         if (item.awaitingCommitEcho)
         {
             item.awaitingCommitEcho = false;
-            if (charCode >= 0x20U && charCode != 0x7FU)
-            {
-                ++item.eraseLetters;
-                logger::info("Commit keystroke echo {:#x} joins the erase pass", charCode);
-            }
+            // T1: nothing is left in the host literal to erase. The engine's own
+            // echo is neutralized at the dispatch hook (CharEchoRegistry) and the
+            // WM_CHAR side of the same keystroke is dropped by ImeWnd's
+            // commit-echo window. Accumulating into eraseLetters here would make
+            // DrainPendingCommittedText send a backspace that deletes a character
+            // the player actually typed — the failure this bookkeeping originally
+            // existed to avoid.
+            logger::debug("Commit keystroke echo {:#x} observed; erase pass pinned to 0", charCode);
         }
         return;
     }

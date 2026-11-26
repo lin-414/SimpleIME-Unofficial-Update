@@ -24,6 +24,9 @@ cmake-build*
 imgui.ini
 benchmarks/scratch_*
 
+# local mod deploy tree produced by the deploy scripts
+AE
+
 # Skyrim archive files
 *.bsa
 /vcpkg_installed

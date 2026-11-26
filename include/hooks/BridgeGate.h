@@ -32,4 +32,14 @@ inline bool ClearOfRival(const wchar_t *const rivalDll, const char *const rivalN
     logger::warn("{} detected; {} stays off to avoid double text injection", rivalName, what);
     return false;
 }
+
+/// Logging-free probe for periodic re-checks. ClearOfRival evaluated the
+/// exclusion once at install time, but a rival DLL can arrive later (injected
+/// or late-loading hosts); callers poll this on a throttle and decide when a
+/// sighting is worth announcing (transition-guarded), so per-tick polling
+/// cannot spam the log.
+inline bool RivalLoaded(const wchar_t *const rivalDll)
+{
+    return GetModuleHandleW(rivalDll) != nullptr;
+}
 } // namespace Hooks::BridgeGate

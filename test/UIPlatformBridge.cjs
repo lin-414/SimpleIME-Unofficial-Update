@@ -1,11 +1,11 @@
 //
-// Node-side regression test for the Meridian bridge script embedded in
-// include/hooks/MeridianBridgeScript.h.
+// Node-side regression test for the UIPlatform bridge script embedded in
+// include/hooks/UIPlatformBridgeScript.h.
 //
 // The script is extracted from the raw-string literal in the .cpp so the test
 // always exercises exactly what ships. Run from the repository root:
 //
-//   node test/MeridianBridge.cjs
+//   node test/UIPlatformBridge.cjs
 //
 'use strict';
 const fs = require('fs');
@@ -13,13 +13,13 @@ const path = require('path');
 const vm = require('vm');
 const assert = require('node:assert/strict');
 
-const cpp = fs.readFileSync(path.join(__dirname, '..', 'include', 'hooks', 'MeridianBridgeScript.h'), 'utf8');
+const cpp = fs.readFileSync(path.join(__dirname, '..', 'include', 'hooks', 'UIPlatformBridgeScript.h'), 'utf8');
 // Extract with plain indexOf — semantics identical to C++ raw-string delimiters.
 const startMarker = 'R"IMEJS(';
 const endMarker = ')IMEJS"';
 const start = cpp.indexOf(startMarker);
 const end = cpp.indexOf(endMarker, start);
-assert.ok(start >= 0 && end > start, 'BridgeScript raw string not found in MeridianBridgeScript.h');
+assert.ok(start >= 0 && end > start, 'BridgeScript raw string not found in UIPlatformBridgeScript.h');
 const source = cpp.slice(start + startMarker.length, end);
 
 let calls = [];
@@ -104,19 +104,18 @@ assert.equal(window.__simpleIME, api);
 // --- composition/candidate overlay (ui) with a small DOM mock -------------
 
 function makeElement(tag, ownerDoc) {
-    return {
+    const node = {
         tagName: String(tag).toUpperCase(),
         style: {},
         children: [],
         handlers: {},
-        textContent: '',
+        _text: '',
         ownerDocument: ownerDoc,
         value: null,
         selectionStart: null,
         selectionEnd: null,
         appendChild(child) {
             this.children.push(child);
-            this.textContent += child.textContent ?? '';
             return child;
         },
         remove() {},
@@ -126,6 +125,21 @@ function makeElement(tag, ownerDoc) {
         offsetWidth: 200,
         offsetHeight: 50,
     };
+    // Real DOM semantics: textContent reads own text plus every descendant, and
+    // assigning it removes the children. The panel relies on the assignment to
+    // clear the previous frame (candidate chips and the page control), so a plain
+    // string field would leave stale nodes behind.
+    Object.defineProperty(node, 'textContent', {
+        get() {
+            return this._text + this.children.map((c) => c.textContent).join('');
+        },
+        set(value) {
+            this._text = value == null ? '' : String(value);
+            this.children.length = 0;
+        },
+        configurable: true,
+    });
+    return node;
 }
 const uiField = makeElement('input');
 uiField.type = 'search';
@@ -154,7 +168,7 @@ vm.runInContext(source, uiContext);
 const uiApi = uiWindow.__simpleIME;
 
 // ui() before any capture must be a harmless no-op.
-uiApi.ui('ailisi', ['爱丽丝'], 0);
+uiApi.ui('ailisi', [{ n: '', w: '爱丽丝' }], 0);
 assert.equal(uiDoc.body.children.length, 0);
 
 // With a captured field the panel is created, anchored and populated, and the
@@ -172,7 +186,7 @@ assert.deepEqual(uiCommands, []); // the baseline-setting capture edits nothing
 // composition string (raw keystrokes, no separators yet) — no edit yet.
 uiField.value = 'abq';
 uiField.selectionStart = 3;
-uiApi.ui('q', ['1. 轻甲', '2. 裙甲'], 0);
+uiApi.ui('q', [{ n: '1', w: '轻甲' }, { n: '2', w: '裙甲' }], 0);
 assert.deepEqual(uiCommands, []);
 const panel = uiDoc.body.children.at(-1);
 assert.equal(panel.style.display, 'block');
@@ -196,11 +210,27 @@ assert.deepEqual(chips[1].children.map((n) => [n.className, n.textContent]), [['
 chips[1].handlers.click[0]();
 assert.equal(uiStatus.at(-1), '7:pick:1');
 
+// Multi-page lists get a page control: the panel had none before, so a UIPlatform
+// session could not turn candidate pages at all. The buttons report page:-1 /
+// page:1 on the session id and the labels stay the host-provided halves.
+uiApi.ui('q', [{ n: '1', w: '轻甲' }, { n: '2', w: '裙甲' }], 0, false, { i: 0, c: 3 });
+const pagerPanel = uiDoc.body.children.at(-1);
+const pager = pagerPanel.children.find((c) => c.className === 'simpleime-pager');
+assert.ok(pager, 'page control rendered for a multi-page list');
+assert.deepEqual(pager.children.map((n) => n.textContent), ['\u2039', '1/3', '\u203A']);
+pager.children[0].handlers.click[0]();
+assert.equal(uiStatus.at(-1), '7:page:-1');
+pager.children[2].handlers.click[0]();
+assert.equal(uiStatus.at(-1), '7:page:1');
+// A single-page list gets no control at all.
+uiApi.ui('q', [{ n: '1', w: '轻甲' }], 0, false, null);
+assert.equal(uiDoc.body.children.at(-1).children.find((c) => c.className === 'simpleime-pager'), undefined);
+
 // Ongoing composition: leaked characters are deleted from the anchored point.
 uiCommands.length = 0;
 uiField.value = 'abqi';
 uiField.selectionStart = 4;
-uiApi.ui('qi', ['1. 轻甲'], 0);
+uiApi.ui('qi', [{ n: '1', w: '轻甲' }], 0);
 assert.deepEqual(uiCommands, [['delete', null]]);
 
 // A leak backspace deleted a REAL character (the leaked pinyin was already
@@ -208,7 +238,7 @@ assert.deepEqual(uiCommands, [['delete', null]]);
 uiCommands.length = 0;
 uiField.value = 'a';
 uiField.selectionStart = 1;
-uiApi.ui('q', ['1. 轻甲'], 0);
+uiApi.ui('q', [{ n: '1', w: '轻甲' }], 0);
 assert.deepEqual(uiCommands, [['insertText', 'b']]);
 
 // English-mode backspacing between compositions leaves the mark stale; the
@@ -218,19 +248,19 @@ uiApi.ui('', [], -1); // session ends: final pass clears the tracking state
 uiCommands.length = 0;
 uiField.value = 'aq';
 uiField.selectionStart = 2;
-uiApi.ui('q', ['1. 轻甲'], 0);
+uiApi.ui('q', [{ n: '1', w: '轻甲' }], 0);
 assert.deepEqual(uiCommands, []);
 uiCommands.length = 0;
 uiField.value = 'aqi';
 uiField.selectionStart = 3;
-uiApi.ui('qi', ['1. 轻甲'], 0);
+uiApi.ui('qi', [{ n: '1', w: '轻甲' }], 0);
 assert.deepEqual(uiCommands, [['delete', null]]);
 
 // A large insertion-point jump is a click, not the leak — re-anchor only.
 uiCommands.length = 0;
 uiField.value = '0123456789abcdefghijkl';
 uiField.selectionStart = 20;
-uiApi.ui('q', ['1. 轻甲'], 0);
+uiApi.ui('q', [{ n: '1', w: '轻甲' }], 0);
 assert.deepEqual(uiCommands, []);
 
 // The commit inserts the committed text without touching the field further.
@@ -247,12 +277,12 @@ assert.equal(uiStatus.at(-1), '7:inserted');
 uiCommands.length = 0;
 uiField.value = 'abq';
 uiField.selectionStart = 3;
-uiApi.ui('q', ['1. 轻甲'], 0, true);
+uiApi.ui('q', [{ n: '1', w: '轻甲' }], 0, true);
 assert.equal(panel.className, 'simpleime-panel simpleime-vert');
 const vertRow = panel.children.filter((c) => c.className === 'simpleime-chips').at(-1);
 assert.deepEqual(vertRow.children[0].children.map((n) => [n.className, n.textContent]), []);
 assert.equal(vertRow.children[0].textContent, '1. 轻甲');
-uiApi.ui('q', ['1. 轻甲'], 0, false);
+uiApi.ui('q', [{ n: '1', w: '轻甲' }], 0, false);
 assert.equal(panel.className, 'simpleime-panel');
 
 // The theme mirror can carry the configured primary font: a @font-face with a
@@ -282,16 +312,16 @@ uiApi.ui('', [], -1);
 assert.equal(panel.style.display, 'none');
 
 // A stale field (focus moved on) hides the panel instead of following it.
-uiApi.ui('qingjia', ['1. 轻甲'], 0);
+uiApi.ui('qingjia', [{ n: '1', w: '轻甲' }], 0);
 assert.equal(panel.style.display, 'block');
 uiDoc.activeElement = makeElement('input');
-uiApi.ui('qingjia', ['1. 轻甲'], 0);
+uiApi.ui('qingjia', [{ n: '1', w: '轻甲' }], 0);
 assert.equal(panel.style.display, 'none');
 
 // --- status channels --------------------------------------------------------
-// The View/1 mock above only has simpleIMEResult; the UIPlatform backend
-// exposes SimpleIME.result instead, and the script must prefer it when both
-// exist (a host never exposes both, but the preference must be deterministic).
+// The script prefers window.SimpleIME.result (the binding the host exposes)
+// and falls back to the named simpleIMEResult listener; a real host only ever
+// provides one, but the preference must stay deterministic.
 
 function channelCheck(name, windowMock, expectedSink) {
     const channelDoc = {
@@ -349,4 +379,4 @@ function channelCheck(name, windowMock, expectedSink) {
     win.__simpleIME.commit(32, '字'); // must not throw
 }
 
-console.log('Meridian DOM checks passed: Unicode, literal text, stale field/session, readonly/password, cancel, blur, iframe, insertion failure, overlay ui/pick/hide');
+console.log('UIPlatform DOM checks passed: Unicode, literal text, stale field/session, readonly/password, cancel, blur, iframe, insertion failure, overlay ui/pick/hide');

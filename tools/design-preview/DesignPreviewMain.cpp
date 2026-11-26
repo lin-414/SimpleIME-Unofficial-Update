@@ -28,7 +28,7 @@
 
 namespace mock
 {
-enum class Menu : int { InputStatus, Display, FontBuilder, Advanced };
+enum class Menu : int { InputStatus, Display, FontBuilder, Compatibility, Advanced };
 extern Menu g_initialTab;      // MockPanels.cpp — set from --tab=
 extern bool g_verticalPreview; // MockPanels.cpp — set from --vertical
 extern float g_scrollTo;       // MockPanels.cpp — set from --scroll=
@@ -188,6 +188,7 @@ int main(int argc, char **argv)
             if (value == "input") mock::g_initialTab = mock::Menu::InputStatus;
             else if (value == "appearance") mock::g_initialTab = mock::Menu::Display;
             else if (value == "fontbuilder") mock::g_initialTab = mock::Menu::FontBuilder;
+            else if (value == "compat") mock::g_initialTab = mock::Menu::Compatibility;
             else if (value == "advanced") mock::g_initialTab = mock::Menu::Advanced;
         }
         else if (std::string_view(argv[i]) == "--vertical")

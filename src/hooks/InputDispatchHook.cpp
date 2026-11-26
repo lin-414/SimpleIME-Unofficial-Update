@@ -2,9 +2,12 @@
 
 #include "core/State.h"
 #include "hook.h"
+#include "hooks/HostRegistry.h"
 #include "hooks/InputDispatchLogic.h"
 #include "hooks/SkseMenuFrameworkBridge.h"
 #include "log.h"
+#include "utils/CharEchoLogic.h"
+#include "utils/CharEchoRegistry.h"
 #include "utils/Utils.h"
 
 #include <RE/B/ButtonEvent.h>
@@ -46,6 +49,11 @@ std::atomic<std::int64_t> s_focusGrabMs{-1};
 /// real input and flows through untouched.
 std::atomic<std::uint32_t> s_focusGrabHeldButtons{0};
 
+/// Process-lifetime counters behind InputDispatchHook::EchoStatsSnapshot. Relaxed:
+/// they are statistics for the diagnostics clipboard, never control flow.
+std::atomic<std::uint64_t> s_echoNeutralized{0};
+std::atomic<std::uint64_t> s_echoDelivered{0};
+
 constexpr std::uint32_t kEnterBit = 1u << 0;
 constexpr std::uint32_t kMouseBit = 1u << 1; ///< mouse button i occupies bit (1 + i)
 
@@ -61,7 +69,7 @@ auto NowMs() -> std::int64_t
 bool TargetsSelfDrawnImGuiHost()
 {
     return SkseMenuFrameworkBridge::SessionActive() || Ime::Skyrim::IsExternalImGuiSurface() ||
-           Ime::Skyrim::IsTextEntryCountOwnedByImGuiHost();
+           Ime::Skyrim::IsTextEntryCountOwnedByImGuiHost() || HostRegistry::AnyFocusedHost();
 }
 
 /// Zero a composition's Enter before it reaches any sink: the hosts read the
@@ -199,9 +207,97 @@ void SuppressFocusGrabReplays(RE::InputEvent *const *a_events)
     }
 }
 
+/// Arbitrate the engine's own character echoes against the commits we pushed
+/// into the same queue.
+///
+/// The engine polls the physical keyboard before any IME sees the key, so while
+/// the IME owns the keyboard every printable CharEvent in this batch is an echo
+/// of a key it already handled. The committed text is pushed into that same
+/// queue by DrainPendingCommittedText (a host that reads RE::InputEvents cannot
+/// be reached any other way) and is registered at push time, so it survives
+/// here. Zeroing what is left makes the forwarding paths the single source of
+/// letters on every host — Scaleform, the three bridges, and the self-drawn
+/// ImGui hosts that read this queue. Those hosts used to compensate for the echo
+/// themselves (skipped WM_CHAR forwards, backspace bookkeeping, per-module name
+/// lists); the two in-game reports behind that machinery (2026-10-24 Tailor
+/// doubled letters, the v3.1.6 "passthrough ASCII typed twice on declared
+/// hosts" item) were both this same duplication seen from the outside.
+void NeutralizeCharEcho(RE::InputEvent *const *a_events)
+{
+    const auto &state = Ime::Core::State::GetInstance();
+    // TEXT_SERVICE_FOCUS is the document focus of the TSF/Imm32 text store: true
+    // for exactly as long as a text field — not game play — owns the keyboard.
+    const bool ownsKeyboard = !state.ImeDisabled() && state.TsfFocus();
+    if (!ownsKeyboard)
+    {
+        // Matched entries can never arrive now, and a stale one would let the
+        // next physical keystroke of the same character through untouched.
+        if (Ime::Skyrim::HasInjectedChars())
+        {
+            Ime::Skyrim::ClearInjectedChars();
+        }
+        return;
+    }
+    if (a_events == nullptr || *a_events == nullptr)
+    {
+        return;
+    }
+
+    std::uint32_t neutralized = 0;
+    std::uint32_t delivered   = 0;
+    for (auto *event = *a_events; event != nullptr; event = event->next)
+    {
+        if (event->GetEventType() != RE::INPUT_EVENT_TYPE::kChar)
+        {
+            continue;
+        }
+        auto *charEvent = event->AsCharEvent();
+        if (charEvent == nullptr)
+        {
+            continue;
+        }
+        const auto code = static_cast<std::uint32_t>(charEvent->keyCode);
+        if (!Ime::CharDelivery::IsVisibleCharCode(code))
+        {
+            continue; // control keys: ButtonEvents, handled by the other filters
+        }
+        const bool injected = Ime::Skyrim::TakeInjectedChar(code);
+        if (Ime::CharDelivery::DecideCharEcho(ownsKeyboard, injected) == Ime::CharDelivery::CharEchoAction::Neutralize)
+        {
+            // Same technique as the framework bridge's ASCII filter: blank the
+            // code point instead of unlinking the node, so no sink can observe a
+            // list that changed underneath it.
+            charEvent->keyCode = 0;
+            ++neutralized;
+        }
+        else
+        {
+            ++delivered;
+        }
+    }
+    if (neutralized != 0)
+    {
+        s_echoNeutralized.fetch_add(neutralized, std::memory_order_relaxed);
+        // Debug: a composition produces one of these per pinyin letter.
+        logger::debug("Neutralized {} engine character echo(es) while the IME owned the keyboard", neutralized);
+    }
+    if (delivered != 0)
+    {
+        s_echoDelivered.fetch_add(delivered, std::memory_order_relaxed);
+        // Info on purpose: this is the in-game evidence that a commit reached the
+        // host through the engine queue (it used to be "Delivered N committed
+        // unit(s)" followed by a doubling).
+        logger::info("Let {} injected commit character(s) through the dispatch filter", delivered);
+    }
+}
+
 void DispatchInputEventThunk(RE::BSTEventSource<RE::InputEvent *> *a_dispatcher, RE::InputEvent **a_events)
 {
-    // The framework bridge's filter runs first: it counts this batch's presses and
+    // Echo arbitration runs first: it settles which CharEvents are ours, so the
+    // framework filter below only sees what it used to see (its press counters
+    // are unaffected — they read ButtonEvents).
+    NeutralizeCharEcho(a_events);
+    // The framework bridge's filter runs next: it counts this batch's presses and
     // zeroes the composition ASCII echoes for its own sessions.
     SkseMenuFrameworkBridge::NeutralizeRawAscii(a_events);
     NeutralizeCompositionCommitKey(a_events);
@@ -250,6 +346,14 @@ void InputDispatchHook::NoteFocusMoved()
         }
     }
     s_focusGrabHeldButtons.store(held, std::memory_order_relaxed);
+}
+
+auto InputDispatchHook::EchoStatsSnapshot() -> EchoStats
+{
+    return EchoStats{
+        s_echoNeutralized.load(std::memory_order_relaxed),
+        s_echoDelivered.load(std::memory_order_relaxed),
+    };
 }
 
 void InputDispatchHook::Install()

@@ -3,7 +3,7 @@
 #include "configs/CustomMessage.h"
 #include "core/State.h"
 #include "hooks/InputSuppression.h"
-#include "hooks/MeridianBridge.h"
+#include "hooks/UIPlatformBridge.h"
 #include "hooks/PrismaBridge.h"
 #include "i18n/translator_manager.h"
 #include "icons.h"
@@ -220,26 +220,42 @@ void ImeWnd::Initialize(const bool enableTsf) noexcept(false)
 
     // The manager self-deletes when its reference count reaches 0; the owner
     // reference taken by the constructor keeps it alive across UnadviseSink.
+    // Its machinery is TSF-only (profile enumeration/activation on
+    // ITfInputProcessorProfiles), so without a ThreadMgr it cannot come up at
+    // all: degrade instead of failing the whole plugin — typing runs on the
+    // IMM32 text service, and everything profile-related (language-bar profile
+    // list, profile switching, default input method) stays off. Every access
+    // null-checks m_inputMethodManager (see the hpp accessors).
     m_inputMethodManager = new InputMethodManager();
-    if (FAILED(m_inputMethodManager->Initialize(tsfSupport.GetThreadMgr(), tsfSupport.GetTfClientId())))
+    if (tsfSupport.GetThreadMgr() == nullptr)
+    {
+        m_inputMethodManager->UnInitialize();
+        m_inputMethodManager->Release();
+        m_inputMethodManager = nullptr;
+        logger::error("TSF is unavailable on this system; input-method profile management stays off and typing degrades to IMM32");
+    }
+    else if (FAILED(m_inputMethodManager->Initialize(tsfSupport.GetThreadMgr(), tsfSupport.GetTfClientId())))
     {
         m_inputMethodManager->UnInitialize();
         m_inputMethodManager->Release();
         m_inputMethodManager = nullptr;
         throw SimpleIMEException("Can't initialize LangProfileUtil");
     }
-    // The activation sink delegates conversion-mode re-reads to the text
-    // service: the live 中/英 value sits on the focused context's compartment
-    // (owned by the text service), not on the thread-level one the sink could
-    // read itself. Lambda holds a raw pointer on purpose — both objects share
-    // the ImeWnd lifetime, and the null-check covers teardown order.
-    const auto textServicePtr = m_textService.get();
-    m_inputMethodManager->SetConversionModeRefresher([textServicePtr]() -> void {
-        if (textServicePtr != nullptr)
-        {
-            textServicePtr->RefreshConversionMode();
-        }
-    });
+    if (m_inputMethodManager != nullptr)
+    {
+        // The activation sink delegates conversion-mode re-reads to the text
+        // service: the live 中/英 value sits on the focused context's compartment
+        // (owned by the text service), not on the thread-level one the sink could
+        // read itself. Lambda holds a raw pointer on purpose — both objects share
+        // the ImeWnd lifetime, and the null-check covers teardown order.
+        const auto textServicePtr = m_textService.get();
+        m_inputMethodManager->SetConversionModeRefresher([textServicePtr]() -> void {
+            if (textServicePtr != nullptr)
+            {
+                textServicePtr->RefreshConversionMode();
+            }
+        });
+    }
 }
 
 void ImeWnd::UnInitialize() noexcept
@@ -379,6 +395,12 @@ auto ImeWnd::SendNotifyMessageToIme(UINT uMsg, WPARAM wParam, LPARAM lParam) con
 
 auto ImeWnd::ActivateLanguageProfile(const GUID &guidProfile) const -> HRESULT
 {
+    if (m_inputMethodManager == nullptr)
+    {
+        // TSF-less degraded system: no profile machinery to activate through.
+        logger::warn("Profile activation skipped: TSF profile management is unavailable on this system");
+        return E_FAIL;
+    }
     return m_inputMethodManager->ActivateProfile(guidProfile);
 }
 
@@ -409,8 +431,10 @@ void ImeWnd::Draw(Settings &settings)
     // The IME thread may already be tearing the window down (see UnInitialize).
     // Everything below dereferences members it releases, so bail out. The null
     // checks are a backstop for a half-failed Initialize() that somehow got
-    // past Start()'s exception propagation.
-    if (m_fTearingDown || m_textService == nullptr || m_imeWindow == nullptr || m_inputMethodManager == nullptr)
+    // past Start()'s exception propagation. Deliberately NOT checking
+    // m_inputMethodManager: a TSF-less degraded system runs without it, and
+    // every use below guards itself (the profile data block).
+    if (m_fTearingDown || m_textService == nullptr || m_imeWindow == nullptr)
     {
         return;
     }
@@ -422,8 +446,8 @@ void ImeWnd::Draw(Settings &settings)
     if (m_fWantUpdateUiScale.exchange(false))
     {
         ImGuiEx::M3::Context::GetM3Styles().UpdateScaling(m_uiScale.load());
-        // The rescaled theme also has to reach the Meridian DOM panel.
-        Hooks::MeridianBridge::RequestUiThemeRefresh();
+        // The rescaled theme also has to reach the UIPlatform DOM panel.
+        Hooks::UIPlatformBridge::RequestUiThemeRefresh();
     }
     // The base ImGui style must stay in lockstep with the M3 palette, and the
     // only safe moment to sync it is the frame start: theme switches rebuild
@@ -434,18 +458,18 @@ void ImeWnd::Draw(Settings &settings)
     // on. Deriving the style here, before any window or guard exists, makes
     // the pair consistent again within one frame no matter who changed what.
     ImGuiEx::M3::SetupDefaultImGuiStyles(ImGui::GetStyle());
-    // Mirror the candidate window's M3 theme onto the Meridian DOM panel when
+    // Mirror the candidate window's M3 theme onto the UIPlatform DOM panel when
     // a refresh was requested. Must run here: the M3 styles and the ImGui
     // style are render-thread-only state, and this is the one place they are
     // valid outside ImeWindow's own drawing.
-    if (Hooks::MeridianBridge::ConsumeUiThemeRefreshRequested())
+    if (Hooks::UIPlatformBridge::ConsumeUiThemeRefreshRequested())
     {
         const auto          &style  = ImGui::GetStyle();
         const auto          &m3     = ImGuiEx::M3::Context::GetM3Styles();
         const auto          &scheme = m3.Colors();
         const auto           at     = [&](ImGuiEx::M3::Spec::ColorRole role) { return scheme[role]; };
         const auto           toArr  = [](const ImVec4 &c) { return std::array<float, 4>{c.x, c.y, c.z, c.w}; };
-        Hooks::MeridianBridge::UiThemePalette palette{};
+        Hooks::UIPlatformBridge::UiThemePalette palette{};
         palette.windowBg         = toArr(style.Colors[ImGuiCol_WindowBg]);
         palette.text             = toArr(at(ImGuiEx::M3::Spec::ColorRole::onSurface));
         palette.caret            = toArr(at(ImGuiEx::M3::Spec::ColorRole::primary));
@@ -477,7 +501,7 @@ void ImeWnd::Draw(Settings &settings)
         {
             palette.primaryFontPath = WCharUtils::ToString(GetDefaultFontFilePath());
         }
-        Hooks::MeridianBridge::ConsumeUiThemeRefresh(palette);
+        Hooks::UIPlatformBridge::ConsumeUiThemeRefresh(palette);
     }
     // Replay the focus loss recorded by WM_KILLFOCUS on the IME thread. The keys
     // must be dropped here rather than in the WndProc: ImGui input state is
@@ -512,11 +536,16 @@ void ImeWnd::Draw(Settings &settings)
         ErrorNotifier::GetInstance().Show();
         m_imeWindow->Draw(m_textService->GetCompositionInfo(), m_textService->GetCandidateUi(), settings);
 
-        const auto &activeLang   = m_inputMethodManager->GetActiveLangProfile();
-        const auto &langProfiles = m_inputMethodManager->GetLangProfiles();
+        // A TSF-less degraded system runs without the profile manager: the bar
+        // keeps its mode glyph (IMM32 notifications) and shows no profile list
+        // (empty vector, UINT32_MAX active index = "none").
+        static const LangProfile              kNoActiveProfile{};
+        static const std::vector<LangProfile> kNoProfiles;
+        const auto &activeLang   = m_inputMethodManager != nullptr ? m_inputMethodManager->GetActiveLangProfile() : kNoActiveProfile;
+        const auto &langProfiles = m_inputMethodManager != nullptr ? m_inputMethodManager->GetLangProfiles() : kNoProfiles;
         // Passed alongside the reference on purpose: keyboard layouts all share
         // GUID_NULL, so the bar can only tell them apart by position.
-        const auto activeProfileIndex = m_inputMethodManager->GetActiveProfileIndex();
+        const auto activeProfileIndex = m_inputMethodManager != nullptr ? m_inputMethodManager->GetActiveProfileIndex() : UINT32_MAX;
 
         if (m_imeOverlay != nullptr)
         {
@@ -560,7 +589,7 @@ void ForwardEditingKeyToPrismaHostIfOwned(HWND hWndParent, UINT uMsg, WPARAM wPa
 auto ImeWnd::WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) -> LRESULT
 {
     // logger::debug("Message: {:#X} {} {}", uMsg, wParam, lParam);
-    // Meridian sessions are click-driven: the click into its text field hands
+    // UIPlatform sessions are click-driven: the click into its text field hands
     // Win32 focus to the game window, whose IME context SimpleIME detached
     // (DoEnableMod) — the composition surface dies with the focus and the
     // game window itself never sees WM_IME_SETCONTEXT (no HIMC to attach it
@@ -594,7 +623,7 @@ auto ImeWnd::WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) -> LRES
         }
         case WM_KEYDOWN:
             // Diagnostic: does the physical keyboard reach the composition
-            // surface at all? The Meridian session log showed WeChat's Shift
+            // surface at all? The UIPlatform session log showed WeChat's Shift
             // toggle reacting while letters never arrived — this line pins
             // down which keys reach ImeWnd.
             logger::debug("ImeWnd WM_KEYDOWN vk={:#x}", wParam);
@@ -670,7 +699,7 @@ auto ImeWnd::WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) -> LRES
             // text-entry count / bridge focus / keepImeOpen, all of which read
             // as "the IME owns the keyboard". Re-checked here on the IME
             // thread, where the decision's inputs live. A deliberate focus
-            // move (ForceFocusIme's recovery button, the Meridian reclaim)
+            // move (ForceFocusIme's recovery button, the UIPlatform reclaim)
             // latches m_fFocusExpected and passes regardless — it is not this
             // guard's call to undo the manager's own decision.
             if (!std::exchange(pThis->m_fFocusExpected, false) && !ImeController::GetInstance()->ShouldImeOwnKeyboard())
@@ -697,10 +726,10 @@ auto ImeWnd::WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) -> LRES
                 logger::debug("Focus lost during composition, aborting it on the IME thread.");
                 pThis->m_textService->AbortIme();
             }
-            // Meridian focus reclaim: the click into a Meridian text field moves Win32 focus
+            // UIPlatform focus reclaim: the click into a UIPlatform text field moves Win32 focus
             // to the game window (no WM_KILLFOCUS-free path exists). Deferred one hop; the
             // handler re-checks every guard.
-            if (Hooks::MeridianBridge::HasFocus() && !Core::State::GetInstance().ImeDisabled() &&
+            if (Hooks::UIPlatformBridge::HasFocus() && !Core::State::GetInstance().ImeDisabled() &&
                 !Hooks::PrismaBridge::OwnsInput() && GetForegroundWindow() == pThis->m_hWndParent)
             {
                 PostMessageW(hWnd, ReclaimImeFocusMessage(), 0, 0);
@@ -726,10 +755,10 @@ auto ImeWnd::ReclaimImeFocusMessage() -> UINT
 
 void ImeWnd::ReclaimImeFocus(HWND hWnd)
 {
-    if (Hooks::MeridianBridge::HasFocus() && !Core::State::GetInstance().ImeDisabled() &&
+    if (Hooks::UIPlatformBridge::HasFocus() && !Core::State::GetInstance().ImeDisabled() &&
         !Hooks::PrismaBridge::OwnsInput() && GetForegroundWindow() == m_hWndParent)
     {
-        logger::info("Reclaiming IME focus stolen by a click during a Meridian session");
+        logger::info("Reclaiming IME focus stolen by a click during a UIPlatform session");
         NoteFocusExpected();
         SetFocus(hWnd);
     }
@@ -828,6 +857,11 @@ void ImeWnd::HandleKeyDown(UINT uMsg, WPARAM wParam, LPARAM lParam)
         {
             m_shiftTapRevisionAtKeyDown = service->ConversionModeRevision();
         }
+        // One line per tap: the next in-game round can tell "the IME published
+        // nothing, so the prediction must step in" from "the revision moved and
+        // the prediction stood down for nothing" (the reported "有时候按 Shift
+        // 中英状态不会切换").
+        logger::info("Bare Shift tap armed (conversion-mode revision {})", m_shiftTapRevisionAtKeyDown);
     }
     else
     {
@@ -954,7 +988,7 @@ auto ImeWnd::HandleCharMessage(WPARAM wParam, LPARAM /*lParam*/) -> LRESULT
     // DefWindowProc, so while a composition is active every pinyin key
     // — and the commit space — still produces a WM_CHAR here. Scaleform
     // menus mask those echoes behind ImeMenu::OnCharEvent's
-    // interception, but a Meridian session routes them straight into
+    // interception, but a UIPlatform session routes them straight into
     // the DOM field: the raw pinyin (plus a stray space) landed next to
     // the committed text. Characters emitted during an active
     // composition belong to the IME; drop them, the composition's own
@@ -972,7 +1006,7 @@ auto ImeWnd::HandleCharMessage(WPARAM wParam, LPARAM /*lParam*/) -> LRESULT
         // The IME consumed the key at the message level (these echoes
         // never even carry the composition's keys — the TIP eats them
         // upstream of this WndProc), but if one ever slips through,
-        // forwarding it would double-type it into Meridian's DOM
+        // forwarding it would double-type it into UIPlatform's DOM
         // field. The host's own leak of the composition keystrokes is
         // compensated in the DOM by the bridge's strip pass.
         logger::debug(
@@ -1058,21 +1092,14 @@ auto ImeWnd::HandleCharMessage(WPARAM wParam, LPARAM /*lParam*/) -> LRESULT
         {
             service->StampRememberedConversionModeFromLive();
         }
-        // Passthrough delivery: a host that reads RE::InputEvents off the
-        // engine's input queue (an EngineEvents-channel external ImGui host,
-        // e.g. Tailor 3.x) already received the engine's own DirectInput echo
-        // of this physical key — forwarding this WM_CHAR as another CharEvent
-        // types the character twice (2026-10-24: every letter landed doubled
-        // in Tailor's rename field in native mode). Everywhere else the engine
-        // echo is swallowed (Scaleform: ImeMenu::OnCharEvent) or never seen
-        // (the bridges), so the forward stays the only source of letters.
-        if (!CharDelivery::ShouldForwardPassthroughChar(Skyrim::ExternalImGuiHostReadsEngineQueue()))
-        {
-            logger::info(
-                "ImeWnd WM_CHAR {:#x} not forwarded: the EngineEvents ImGui host already receives the engine's own echo of this key",
-                static_cast<std::uint32_t>(character));
-            return 0;
-        }
+        // Passthrough delivery, always. This used to be skipped for a host that
+        // reads RE::InputEvents off the engine's input queue (Tailor 3.x), because
+        // the engine's own DirectInput echo of this physical key was already in
+        // that queue. The dispatch hook neutralizes those echoes now
+        // (CharEchoRegistry read by Hooks::InputDispatchHook), which leaves this
+        // forward as the only copy of the letter on every host — including the
+        // EngineEvents one, whose skip is what made the same key vanish instead
+        // of doubling when a bridge owned the text.
         logger::debug("ImeWnd WM_CHAR {:#x} accepted, forwarding to Skyrim", static_cast<std::uint32_t>(character));
         const std::wstring wstring(1, character);
         Skyrim::SendUiString(wstring);

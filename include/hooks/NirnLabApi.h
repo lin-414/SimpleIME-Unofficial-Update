@@ -6,9 +6,9 @@
 #include "NirnLabUIPlatform/API.h"
 
 // Constants and pure helpers for the NirnLabUIPlatform (a.k.a. UIPlatform)
-// backend of the Meridian input bridge. Header-only so the ABI and version
+// backend of the UIPlatform input bridge. Header-only so the ABI and version
 // gates can be unit-tested against mocks compiled with the same compiler
-// (MeridianAbiTest.cpp / NirnLabAbiTest.cpp pattern).
+// (NirnLabAbiTest.cpp).
 namespace Hooks::NirnLabBridge
 {
 // ---- version helpers ---------------------------------------------------
@@ -41,7 +41,7 @@ inline std::string VersionString(const std::uint32_t version)
 // (NL::CEF::DefaultBrowser : public IBrowser, public RE::MenuEventHandler)
 // both put the interface first, so the interface's slots are the object's
 // primary-vtable prefix. MSVC emits ONE destructor slot (the vector deleting
-// destructor), which is what the View/1 hook layout already relies on.
+// destructor), which is what the UIPlatform API layout already relies on.
 //
 // CAUTION, verified empirically against mocks compiled by BOTH MSVC cl and
 // clang-cl (probe: probe_abi*.cpp, 2026-10-05): virtual OVERLOADS are laid

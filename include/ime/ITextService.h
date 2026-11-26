@@ -117,7 +117,7 @@ public:
     /**
      * @brief Thread-safe point-in-time copy of the composition text and candidate list.
      *
-     * For consumers outside the render thread (the Meridian bridge's game-thread
+     * For consumers outside the render thread (the UIPlatform bridge's game-thread
      * Tick). GetCompositionInfo/GetCandidateUi return references the render
      * thread alone may read between UpdateIfDirty calls — RequestUpdate writes
      * them unlocked with respect to any other reader. This method instead copies

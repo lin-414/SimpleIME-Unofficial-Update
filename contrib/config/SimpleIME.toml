@@ -90,24 +90,25 @@ error_display_duration = 10
 pos_update_policy = "based_on_caret"
 enable_unicode_paste = true
 keep_ime_open = false
-# Meridian UI 输入支持
-# 启用后，当 Meridian 界面(CEF 渲染，如 Tailor 裁缝店)获得焦点时自动激活 IME，
-# 并将上屏文字直接提交到其网页输入框。未安装 MeridianUI.dll 时此选项无效果。
-meridian_support = true
+# NirnLab UIPlatform 输入支持
+# 启用后，当 UIPlatform 界面获得焦点时自动激活 IME，
+# 并将上屏文字直接提交到其网页输入框。未安装 NirnLabUIPlatform.dll 时此选项无效果。
+# 旧版本的 meridian_support 键仍会被读取(仅在本键缺失时生效)。
+ui_platform_support = true
 # Prisma UI 输入支持
-# Prisma 界面(PMCM、Outfit Wheeler 等)会通过自身 IME 关联捕获输入。此开关打开时，
+# Prisma 界面会通过自身 IME 关联捕获输入。此开关打开时，
 # Prisma 界面聚焦期间由 SimpleIME 接管文字输入：显示 SimpleIME 候选窗，上屏文字经
 # 游戏窗口字符流注入其输入框；IME 关闭时键盘交还 Prisma 原生管线。若 PrismaUI 的
 # 公开 V1 接口不可用则完全让位(原生组词、无候选窗)。关闭后 SimpleIME 将无视
 # Prisma(仅在明确知道后果时才建议关闭)。
 prisma_avoidance = true
 # SKSE Menu Framework 输入支持
-# 启用后，SKSEMF 界面(ImGui 实现，如使用该框架的设置菜单)的文本框聚焦时自动激活
+# 启用后，SKSEMF 界面的文本框聚焦时自动激活
 # IME，并将上屏中文直接注入输入框。未安装 SKSEMenuFramework.dll(或版本低于 3.7)
 # 时此选项无效果。
 skse_menu_framework_support = true
 # 原生 ImGui 界面输入支持
-# 部分模组界面(如 Tailor 3.x、ModExplorerMenu)用自己的 Dear ImGui 直接画在画面里，
+# 部分模组界面用自己的 Dear ImGui 直接画在画面里，
 # 不走 Scaleform，因此没有可供我们写入的输入框。这类界面收字有两条互不相通的通道：
 # 一类把 Scaleform 字符事件转进自己的 ImGui(Modex)，另一类只读引擎输入事件(Tailor)。
 # 认出这类界面后 SimpleIME 会先问它收哪条，再按对应通道投递上屏文字；走引擎通道的

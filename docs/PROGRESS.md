@@ -2562,3 +2562,168 @@ remember the previous input mode」，并说明之前的 Alt + ` 其实是自定
   `E:\Skyrim AE\mods\SimpleIME\SKSE\Plugins\`（用户 MO2 启用的文件夹；主构建自动部署 MO2）。
 - **发版**：tag `v3.3.0-beta`；GitHub Release 手动 `gh release create`，附件
   `dist/SimpleIME-3.3.0-beta-Release.7z`，说明 `dist/release-notes-3.3.0-beta.md`。
+
+
+## T1：引擎回声仲裁（键盘所有权统一，未发布）
+
+目标：把"组字期拼音漏进宿主字面"从每个宿主各自的补丁里收回到统一中枢，同时关掉
+`VALIDATION.md` 挂着的那条未修项（"自绘 ImGui 宿主通道上的直通 ASCII 双打"，v3.1.6 起）。
+
+- **根因**：引擎在 IME 之前从 DirectInput 生成 `RE::CharEvent`，同一物理键因此在引擎输入
+  队列里多出一份；而提交文字也是推进同一个队列（`DrainPendingCommittedText`），两者在分发
+  钩子里形状完全相同。此前靠三套补丁区分：跳过直通转发、按模块名判断的通道表、以及
+  "退格抹拼音"记账。
+- **改法**：`DrainPendingCommittedText` 每投一个码点就 `NoteInjectedChar`；
+  `Hooks::InputDispatchHook` 的 thunk 在任何 sink 之前跑 `NeutralizeCharEcho`——IME 持有
+  键盘（`!ImeDisabled() && TsfFocus()`）时，未登记的可打印 CharEvent 一律 `keyCode = 0`。
+  提交字符由登记 FIFO 放行；重复字母按顺序一对一匹配；命中即丢弃更早的登记（引擎吞批次时
+  不至于让旧登记吃掉后续真实按键）。
+- **连带**：直通恢复恒转发（引擎回声不再存在）；`SendUiString` 的 EngineEvents 分支把
+  `eraseLetters` 置 0——拼音不进宿主字面后再退格就是删玩家真写的字。
+- **验证**：主 DLL 构建 EXIT 0；`SimpleIMETest` **147/147**（新增 `CharEchoLogicTest` 7 例，
+  删 `CharDeliveryPassthroughForward` 1 例）。实机四项待验，见 `docs/VALIDATION.md`。
+- **待办（T2，实机确认后）**：删 `eraseLetters` / `PendingCommit::awaitingCommitEcho` /
+  `lastCommitSeq` / `NoteCommitKeyEcho`、`SkseMenuFrameworkBridge::NeutralizeRawAscii` 的
+  ASCII 中和段，以及 `kForcedHostChannels` 里只用于通道判定的条目（T3/T5 之后再看）。
+
+
+## T3：InputHost 契约 v1（未发布）
+
+目标：让自绘文本界面不必修改 SimpleIME 就能收到上屏文字，也不必知道任何回声知识。
+
+- **为什么不用窗口属性做声明**：`EnumPropsExW` 对 atom 属性名返回 MAKEINTATOM 值而非字符串，
+  "枚举所有 SimpleIME.Host.*" 在对方一侧不可靠。改为**导出一个 API 表 + 宿主注册**：
+  同步、与加载顺序无关、生命周期由 SimpleIME 掌表。窗口属性继续只承担
+  SimpleIME → 宿主的组字心跳（Tailor 协议不动）。
+- **契约**（`include/sdk/SimpleIMEContract.h`，纯 C，可直接拷进别的项目）：`SimpleIMEHostDesc`
+  （版本、模块名、能力位、回调块）+ `SimpleIMEHostApi`（attach/detach/tick/refresh）。
+  4 个能力位：接受提交、自行丢弃组字期按键、读引擎队列（仅诊断）、可上报插入点。
+- **注册表**（`src/hooks/HostRegistry.cpp` + `HostRegistryLogic.h`）：8 槽、mutex、
+  `RouteText`（IME 线程入队）→ `DrainPending`（游戏线程逐帧调 commit，杜绝跨线程碰宿主
+  ImGui）；500 ms 不 tick 或模块已卸载即失效——模块检查让崩溃宿主无害。
+- **兼容策略**：`apiVersion` 大于本版拒绝、小于接受（旧宿主只填前缀）；所需长度用
+  `offsetof + sizeof` 计算而非 `sizeof`，将来追加字段不会误拒旧宿主。
+- **接线**：`SendUiString` 在设置窗判定之后、三个 bridge 之前路由注册表；
+  `ImeMenu::PostDisplay` 逐帧 drain；诊断串增 `InputHost: ...` 一行；`PluginLoad` 打印契约版本。
+- **验证**：主 DLL 构建 EXIT 0（5,155,328 字节，md5 `3e0c1708…`）；`dumpbin /exports` 确认
+  `SimpleIME_GetInputHostApi`；`SimpleIMETest` **156/156**（新增 `HostRegistryLogicTest` 9 例）。
+- **T4 已完成（同日）**：`src/dev/MockHost.cpp`（环境变量 `SIMPLEIME_MOCK_HOST` 开启，
+  走真实 attach → tick → RouteText → DrainPending → commit，commit 打印到日志；常编译，
+  让正常构建覆盖这条路径）、`ImeMenu::PostDisplay` 每帧驱动、以及不参与构建的参考宿主
+  `examples/imgui-host/`（ImGui / CEF / Ultralight 映射表）。产物 5,157,376 字节，
+  md5 `7301304abc43881ba27a82da9cb134b4`，单测 156/156。
+
+
+## T5 / T6 子集：声明宿主自助 + 契约宿主激活（未发布）
+
+- **问题**：`kDeclaredCountOwners` 是源码里的两条手工记录（fuck.dll、quickslot.dll）。
+  一个改了 DLL 名、或新出现的自绘界面，只能等 SimpleIME 发版；而"未列出的第三方认领"
+  与"真正忘了解除的泄漏"在引擎状态上完全同形，不能一概放过。
+- **解法**：把"是否拥有这个计数"变成宿主可声明的事实。
+  1) 契约新增 `SIMPLEIME_HOST_CAP_OWNS_TEXT_ENTRY`：宿主自己调 `AllowTextInput` 且可能
+     不配对时声明它，治愈器让路；没声明就照旧按泄漏处理。
+  2) `ClassifyCaller` 一次判定同时查内置表与契约注册表（模块名大小写不敏感），
+     返回 `EngineOrSelf / Unlisted / Declared` 加通道；`g_declaredCountOwnerChannel`
+     的编码语义保持不变，治愈器与探测无需改协议。
+  3) 未声明的第三方认领每模块报一次 debug，日志直接写清楚两条出路。
+- **T6 子集（只增不减）**：`IsShouldEnableIme` 增加 `AnyFocusedHost()`——契约宿主的
+  `tick(focused=1)` 就是"文本框有焦点"，无需自己调 `AllowTextInput`；500 ms 无 tick 或
+  模块卸载后自动失效，不会卡住 IME。同时`TargetsSelfDrawnImGuiHost`（组字期回车中和）
+  与设置窗暂停让位也纳入它，否则宿主会"提交时回车把字段关掉""设置窗一开界面就没了"。
+- **验证**：主 DLL 构建 EXIT 0（5,163,520 字节，md5 `353f1ba5…`）；单测 **159/159**
+  （新增能力位、通道映射、模块名比较 3 例）。
+- **T7（同日）**：`SupportState::Failed` 拆成 `TooOld` / `NegotiationFailed`。判定落点按
+  "版本不够"与"握手失败"分开：NirnLab 的 API 版本超范围是 TooOld，null API / vtable
+  修补失败 / 未应答是 NegotiationFailed；Prisma 缺 `RequestPluginAPI` 导出是
+  NegotiationFailed、导出存在但返回 null 是 TooOld；SKSEMF 低于 3.7 是 TooOld。
+  设置界面与诊断串的 token 同步。
+- **T8（同日）**：诊断串增加回声过滤计数（`InputDispatchHook::EchoStatsSnapshot`）、外部
+  ImGui 表面与投递通道、文本计数是否由 ImGui 宿主持有、以及 T3 的契约宿主行——这四项
+  正是作者报障时最先要问的东西。
+- **T11（同日）**：内置声明表外置为 `Data/interface/SimpleIME/hosts.txt`（行格式
+  `module | channel | owns_text_entry`）。不用 TOML 的原因很实际：项目里的
+  `toml/toml.hpp` 不是标准 toml++ API（`toml::parse_file` 不存在），为一处声明表去摸清
+  另一套解析器不值得，行格式还能按行号报错。三源优先级 `hosts.txt` > 契约 > 内置；
+  `owns_text_entry = false` 可否决内置表。默认不分发，示例放 `contrib/config/hosts.txt`
+  ——自动复制到 MO2 会覆盖玩家已经改过的文件。
+- **T12（同日，观测版）**：新增 `SessionStatus`（owner / activeMs / beatAgeMs / lastEnd），
+  三桥在各自的焦点切换与每帧证据处 Acquire/Beat/Release，诊断串多一行。**控制逻辑没有合并**：
+  三套时序都是实机校准出来的（SKSEMF 3s 静默含 600ms 误杀的教训、Prisma 500ms 轮询、
+  UIPlatform 事件零迟滞），把它们塞进同一个状态机等于同时改动三处拆除时序，而这条路径
+  离线测不出来。观测层先把"谁持有、多久、上次为什么结束"变成可读事实，将来真要合并时
+  已有对照基线。
+- **验证**：主 DLL 构建 EXIT 0（5,179,904 字节，md5 `fcfd5061…`）；单测 **169/169**。
+- **T13（同日）**：核实后发现"两套布局计算"其实只有一处真重复——标签拆分（C++ 的
+  `SplitCandidateNumber` 与脚本里的 `/(\d+)\. (.*)/`）。分页信息只存在于 ImGui 侧，DOM
+  面板根本没有页控件，所以 UIPlatform 会话此前**翻不了页**。因此：
+  1) 拆出 `include/ime/CandidateLabels.h`，ImGui 与脚本共用；
+  2) 脚本的候选从字符串数组改为 `{n,w}` 对象，正则删除；
+  3) 脚本新增 `pager` 参数与 `‹ i/c ›` 控件，点击走 `page:±1`，C++ `TryParsePagePayload`
+     解析后复用 `ChangeCandidatePage`。
+  另外修了测试替身：mock 的 `textContent` 原本是普通字段，赋值不清子节点，与真实 DOM
+  不符，导致面板"每帧清屏"这件事测不出来（也因此暴露出残留节点）。改成访问器后 Node
+  测试才真正覆盖了清屏与翻页。
+- **验证**：主 DLL 构建 EXIT 0（5,185,024 字节，md5 `3bda410d07025639daa9b85d369951a3`）；单测 **176/176**；
+  `node test/UIPlatformBridge.cjs` 全绿。
+- **T15（同日）**：TIP 能力声明。`include/ime/TipProfileLogic.h` 定义
+  `inferFromComposition` / `nativeFullShapeOnKana` / `compositionLessInsert` 与
+  `tip_profiles.txt` 行解析；`src/ime/TipProfile.cpp` 加载并合并（文件 > 内置 > 未知）。
+  `TextStore::ApplyCompositionScriptEvidence` 的两处判定改为先问能力表，未知 TIP 走原启发式。
+  内置表**只放微软拼音**（CLSID 来自配置示例，非猜测），能力与默认等价，所以本轮不改变任何
+  已知输入法行为——这是刻意的：Google 日本語入力 与 微信的 CLSID 没有实机确认，写错 GUID
+  会把别人的能力套上来，比推断更糟。真正落地时需要的是"实机确认 CLSID 后补一行"，
+  通道现在已经具备，诊断串也会打印当前 TIP 的 CLSID。
+- **验证**：主 DLL 构建 EXIT 0（5,200,384 字节，md5 `8f6a9d1e…`）；单测 **181/181**。
+- **T9 / T10（同日）**：`docs/INTEGRATION.md`（三条接入路径、回声约定、候选窗锚点、
+  冲突互斥、按症状查日志、版本策略）与 `docs/SUPPORT-MATRIX.md`（框架 × 接口 × 版本门槛 ×
+  配置键 × 降级行为、状态 token、两个声明表、实机覆盖矩阵、已知限制）。写作时逐项回到代码
+  核对了 3.7 门槛、API major 1–3、四个开关默认值、六态 token 与互斥 DLL 名，避免文档与实现
+  脱节——这类文档一旦漂移，比没有更费时间。
+- **剩余（2026-11-26 20:30 更新）**：实机矩阵除 **Imm32 后端**外已全部通过
+  （控制台 / SKSEMF ImGui 字段 / Modex ImGui 字段 × 中文）；日文与 Tailor 已移出范围。
+  代码侧剩 **T2 删除**（回声补偿四段 + 只剩 tailor.dll 的死表），英文单字母实机通过后已解锁；
+  另有 T6b（三桥租约合并）为可选，不阻塞发版。
+- **修 3.4.1（同日，实机报障）**：控制台里"指示器变英、实际中文"。日志给出确定因果：
+  用户每次 Shift 把模式写成 0x0，我们 `Mirrored` + `Re-activated the active input profile`
+  之后，微软拼音在 **580–660 ms** 后把默认模式 0x401（中）写回；而最后一次（19:30:00.161）
+  目标值本就是 0x401，重激活没产生任何回弹——反证了"重激活让 TIP 重新初始化"这条因果，
+  不是镜像本身。芯片此时已按用户的值绘过，于是"显示英、产出中文"。
+  修复=给重激活挂**一次性还原**：`include/utils/ReactivateRestoreLogic.h` 的
+  `Decide(pending, now, deadline, observed, target)`（None/Clear/Reapply），
+  `DoReactivateProfileKeepingMode` 记目标值与 1 s 窗口，`UpdateConversionMode` 在窗口内
+  见到异值即回写并丢弃该观测（`return`，不走镜像），每激活只纠正一次。
+  重激活与镜像本身都保留——任务栏芯片仍需要它即时重绘。
+  取舍：窗口是时间启发式，1 s 内用户自己再切一次会被吞一次（有日志行可判）。
+  离线：单测 **186/186**（新增 5 例）、Release 构建 + cpack（3.4.1-beta）。
+- **修 3.4.2（同日，第二次实机报障）**：3.4.1 的还原**撤回**，因果判断是错的。3.4.1 自己的
+  日志两条反证：(1) 8 次 `Re-activated` 之后**没有任何一次**自发回弹，下一次模式变化都在
+  1.8–3.3 s 后且紧跟用户的 keyup；(2) 3 次 `re-applying` 后 30–36 ms 都有一条
+  `Bare Shift tap … stands down`，即还原吞掉的全是真实切换——这就是新报的
+  "有时候按 Shift 中英不会切换"。附带伤害：还原写回的值会 bump
+  `ConversionModeRevision`，把裸 Shift 预测误判成"输入法已发布"而让位。
+  真正根因在 T15：`ApplyCompositionScriptEvidence` 的
+  `infer = tip.known ? tip.caps.inferFromComposition : ShouldInferFromComposition(PRIMARYLANGID)`
+  ——中文 TIP 一旦被声明就**绕过语言门**，而中文组字串本身是拼音 ASCII，于是每次击键都判成
+  半角英文、清掉 NATIVE，语言条显示「英 半角」，提交汉字时又变回「中」。修复=
+  `TipProfiles::ShouldInferFromComposition(languageAllows, known, caps)`（能力只能收窄不能
+  放宽）+ 内置表把微软拼音 `inferFromComposition` 改 `false`（它自己发布模式）；
+  删除 `ReactivateRestoreLogic.h` 及其单测与 `TextStore.h` 三个成员；
+  `ImeWnd` 裸 Shift keydown 增一行 `armed (revision N)` 便于下一轮分辨"输入法真没发布"
+  与"预测被 revision 掐掉"。
+  离线：单测 **182/182**（删 5 例、新增语言门收窄 1 例）、Release + cpack（3.4.2-beta）。
+  **实机（2026-11-26 20:09–20:13，201 行）通过**：6 次中文组字之间无 `0x0` 发布
+  （"打字变英"消失）；2 次裸 Shift 各自 120 ms 内切换并让预测正确让位；整份日志再无
+  `right after the language-bar re-activation` 行。用户确认"问题解决了"。
+- **验收范围收窄（2026-11-26，用户决定）**：**日文**移出验收范围（作者侧不使用日文输入法，
+  代码路径与既有实机结论保留）；**Tailor 已改用自带原生输入支持的框架**，SimpleIME 侧不再
+  适配（`SUPPORT-MATRIX.md` 第 4 节的 Tailor 行改为"不再适配"，日文两行标注"不计入验收"）。
+  同轮日志（20:18–20:21，120 行）首次覆盖 **SKSE Menu Framework ImGui 字段 × 中文**：
+  23.5 s 会话、两次组字、`0 mouse press`、收尾干净；字段内一次 Shift 120 ms 内切换。
+  因此 T14 剩 Imm32 后端、SKSEMF 字段的英文字符与方向键/回车/退格、UIPlatform、Prisma、
+  InputHost 契约宿主；T2 剩 `awaitingCommitEcho`/`lastCommitSeq`/`NoteCommitKeyEcho`
+  与 `NeutralizeRawAscii` ASCII 段。
+- **3.4.0-beta 最终包（2026-11-26）**：内容取 3.4.2 的代码（3.4.1 的错误修复已撤回），版本资源
+  回到 `3.4.0-beta`，包 `dist/SimpleIME-3.4.0-beta-Release.7z`（1486706 字节，DLL 4,411,904
+  字节 md5 `2fccfcf330cd775baa9a8989631de664`）。**不含 T2 删除**——发出去的二进制必须等于
+  被实测过的那一份。实机覆盖：控制台 / SKSEMF ImGui 字段 / Modex ImGui 字段 × 中文全部通过；
+  用户另确认英文直通与方向键/回车/退格无问题。唯一未实机的后端是 Imm32（`enable_tsf = false`）。

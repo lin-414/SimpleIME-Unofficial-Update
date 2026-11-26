@@ -151,7 +151,7 @@ struct Settings
         std::string               language;
         float                     zoom; ///< modify in runtime by AppearancePanel; read once on Mod launch by ImeApp;
         int                       errorDisplayDuration;
-        AtomicBool                verticalCandidateList; ///< render-thread write; read by ImeWindow (render) and the Meridian bridge (CEF thread).
+        AtomicBool                verticalCandidateList; ///< render-thread write; read by ImeWindow (render) and the UIPlatform bridge (CEF thread).
         AtomicBool                autoToggleLanguageBar; ///< render-thread write; read on the IME thread (ImeManager).
     } appearance;
 
@@ -162,7 +162,7 @@ struct Settings
         WindowPosUpdatePolicy posUpdatePolicy;
         /// Read once at bridge install time (game thread, SKSE messaging); the
         /// bridges re-publish the decision through their own atomics.
-        AtomicBool            meridianSupport; ///< render-thread write; read on the IME thread (ShouldKeepImeOpen) and by the bridges.
+        AtomicBool            uiPlatformSupport; ///< render-thread write; read on the IME thread (ShouldKeepImeOpen) and by the bridges.
         AtomicBool            prismaAvoidance; ///< render-thread write; read on the IME thread (ImeManager) and PrismaBridge.
         AtomicBool            skseMenuFrameworkSupport; ///< render-thread write; read by the SKSE Menu Framework bridge sync.
         /// Read by the commit routing on the IME thread; written only at config
@@ -221,7 +221,7 @@ inline auto GetDefaultSettings() -> Settings
                                           .errorDisplayDuration  = 10,
                                           .verticalCandidateList = false,
                                           .autoToggleLanguageBar = true},
-        .input = {.enableUnicodePaste = true, .keepImeOpen = false, .posUpdatePolicy = Settings::WindowPosUpdatePolicy::BASED_ON_CARET, .meridianSupport = true, .prismaAvoidance = true, .skseMenuFrameworkSupport = true, .imguiSurfaceInput = true, .pauseGameWhileSettingsOpen = false, .suppressInputWhileTyping = true, .lastNativeConversion = true, .lastConversionMode = -1}
+        .input = {.enableUnicodePaste = true, .keepImeOpen = false, .posUpdatePolicy = Settings::WindowPosUpdatePolicy::BASED_ON_CARET, .uiPlatformSupport = true, .prismaAvoidance = true, .skseMenuFrameworkSupport = true, .imguiSurfaceInput = true, .pauseGameWhileSettingsOpen = false, .suppressInputWhileTyping = true, .lastNativeConversion = true, .lastConversionMode = -1}
     };
 }
 

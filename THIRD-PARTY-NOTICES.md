@@ -17,9 +17,8 @@ WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
 PARTICULAR PURPOSE. See the GNU General Public License for more details.
 
 The combined work is under the GPL because it links CommonLibSSE-NG
-(GPL-3.0-or-later, see below) and vendors MeridianUI's GPL-3.0 header (see below).
-MIT-licensed components below remain under their own terms; their copyright and
-permission notices are retained here.
+(GPL-3.0-or-later, see below). MIT-licensed components below remain under their own
+terms; their copyright and permission notices are retained here.
 
 This project incorporates or adapts the following third-party work. License texts marked
 with a path are shipped in this repository and in the `third_party/` directory of every
@@ -71,13 +70,6 @@ framework's own render path), the text-entry lease via the native
 `ControlMap::AllowTextInput`, and the raw-ASCII input-dispatch filter
 (`src/hooks/SkseMenuFrameworkBridge.cpp`). MIT — cashboxs.
 <https://github.com/cashboxs/TMS_SIMEtoSKSEMF>
-
-## MeridianUI (vendored SDK headers)
-
-`extern/MeridianUI/` (`ViewAPI.h`, `Settings.h`) vendor the published `Meridian.View/1`
-extension header, used read-only to negotiate the public interface. GPL-3.0 (as
-distributed upstream) — see `extern/MeridianUI/LICENSE`, which ships verbatim in every
-release package as `third_party/MeridianUI-LICENSE`.
 
 ## PrismaUI (vendored SDK headers)
 

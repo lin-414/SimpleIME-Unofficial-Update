@@ -64,7 +64,7 @@ target_include_directories(
     ${JAMIE_MODS_EXTERN_DIR}
     ${IMGUIEX_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${EXTERN_DIR} # vendored UI-framework SDK headers (MeridianUI/) for the bridge ABI tests
+    ${EXTERN_DIR} # vendored UI-framework SDK headers (NirnLabUIPlatform/) for the bridge ABI tests
     ${IMGUI_INCLUDE_DIRS}
 )
 

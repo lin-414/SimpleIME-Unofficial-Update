@@ -28,6 +28,9 @@ public:
         InputStatus,
         Display,
         FontBuilder,
+        /// Other mods' own interfaces: the input bridges and the switches that
+        /// decide whether committed text can land in them.
+        Compatibility,
         Advanced,
     };
 
@@ -83,6 +86,7 @@ private:
     void        DrawMenuAppearance(Settings &settings);
     void        DrawMenuFontBuilder(Settings &settings);
     void        DrawMenuInputStatus(Settings &settings);
+    void        DrawMenuCompatibility(Settings &settings);
     void        DrawMenuAdvanced(Settings &settings);
     void        DrawStatusCard(const Settings &settings) const;
     void        DrawShortcutSection(Settings &settings);

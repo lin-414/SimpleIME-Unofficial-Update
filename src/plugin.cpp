@@ -21,6 +21,9 @@
 #include "common.h"
 #include "configs/ConfigSerializer.h"
 #include "ImeApp.h"
+#include "hooks/HostDeclarations.h"
+#include "ime/TipProfile.h"
+#include "hooks/HostRegistry.h"
 #include "log.h"
 
 #include <spdlog/sinks/basic_file_sink.h>
@@ -122,6 +125,15 @@ auto PluginLoad(const SKSE::LoadInterface *skse) -> bool
                 (packed >> 8) & 0xFFU);
         }
         Initialize();
+        // The InputHost contract needs no detection: log the revision so a
+        // diagnostics copy always names what this build implements.
+        Hooks::HostRegistry::Initialize();
+        // User or author declarations (hosts.toml). Loaded before any AllowTextInput
+        // detour can fire, so the first claim already sees the file.
+        Hooks::HostDeclarations::Load();
+        // TIP capability declarations (tip_profiles.txt): the profile is not active
+        // yet, but the file must be ready before the first composition.
+        Ime::TipProfiles::Load();
         TryEnableProcessDpiAwareness(Ime::ImeApp::GetInstance().GetSettings().forceDpiAwareness);
         return true;
     }

@@ -4,7 +4,7 @@
 
 // Pure, SKSE-free decision logic of the SKSE Menu Framework bridge, extracted
 // so it can be unit-tested headless (the .cpp keeps all the Windows/ImGui-ABI
-// interaction). Same split the Meridian bridge uses with MeridianBridgeLogic.h.
+// interaction). Same split the UIPlatform bridge uses with UIPlatformBridgeLogic.h.
 namespace Hooks::SkseMenuFrameworkBridgeLogic
 {
 /// Printable ASCII is exactly the codepoint range the game's CharEvents carry

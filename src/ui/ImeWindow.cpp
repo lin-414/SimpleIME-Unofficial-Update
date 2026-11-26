@@ -6,6 +6,8 @@
 
 #include "ui/ImeWindow.h"
 
+#include "ime/CandidateLabels.h"
+
 #include <string_view>
 #include <utility>
 
@@ -24,7 +26,7 @@
 #include "log.h"
 #include "imguiex/m3/facade/base.h"
 #include "imguiex/m3/spec/shapes.h"
-#include "hooks/MeridianBridge.h"
+#include "hooks/UIPlatformBridge.h"
 #include "hooks/PrismaBridge.h"
 #include "hooks/SkseMenuFrameworkBridge.h"
 #include "utils/InputFocusAnchor.h"
@@ -90,20 +92,6 @@ void DrawComposition(const CompositionInfo &compositionInfo)
 
 //! The data layer delivers every candidate pre-formatted as "{n}. {word}"
 //! (Imm32TextService::DoUpdateCandidateList / TextStore::DoUpdateUIElement).
-//! The horizontal row renders the Win11-style look: a dim digit separated
-//! from the word by a small fixed gap ("1 啊"), so the number has to be split
-//! off the label here.
-auto SplitCandidateNumber(const std::string &candidate) -> std::pair<std::string_view, std::string_view>
-{
-    const auto separator = candidate.find(". ");
-    if (separator == std::string::npos)
-    {
-        return {{}, candidate};
-    }
-    return {std::string_view{candidate.data(), separator},
-            std::string_view{candidate.data() + separator + 2, candidate.size() - separator - 2}};
-}
-
 //! Shared spine of the two candidate layouts: hit-test one row, paint the
 //! selected/hover pill (selected = primary, hover = surfaceContainerHigh,
 //! unselected rows transparent), then hand the pill rect to the layout's
@@ -237,7 +225,7 @@ void DrawCandidates(const CandidateUi &candidateUi)
         size_type clicked = candidateList.size();
         for (size_type index = 0; const auto &candidate : candidateList)
         {
-            const auto [number, word] = SplitCandidateNumber(candidate);
+            const auto [number, word] = CandidateLabels::SplitNumber(candidate);
 
             // SameLine between items only: a trailing SameLine after the last
             // item advanced the cursor by one more spacing step, and the
@@ -384,7 +372,7 @@ auto UpdateImeWindowPosByCaret(ImVec2 &windowPos) -> bool
         return false;
     }
 
-    // Meridian pages are CEF — the bridge renders candidates into the page
+    // UIPlatform pages are CEF — the bridge renders candidates into the page
     // itself, this window must not compete. Prisma fields are Ultralight and
     // have no Scaleform caret either, but the bridge tracks a field anchor
     // from the live cursor while the session is open (paused while a
@@ -392,7 +380,7 @@ auto UpdateImeWindowPosByCaret(ImVec2 &windowPos) -> bool
     // Returning false when no anchor exists yet leaves the position
     // untouched (no cursor fallback here) and keeps the anchor unlocked so
     // the retry cadence re-reads it once tracking has captured one.
-    if (Hooks::MeridianBridge::HasFocus())
+    if (Hooks::UIPlatformBridge::HasFocus())
     {
         return false;
     }
@@ -503,13 +491,13 @@ void ImeWindow::Draw(const CompositionInfo &compositionInfo, const CandidateUi &
         // call was a leftover no-op (guarded by ImGui's empty popup stack).
         return;
     }
-    // A captured Meridian session owns the composition/candidate display: the
+    // A captured UIPlatform session owns the composition/candidate display: the
     // bridge renders them into a panel inside the page itself. This ImGui
-    // window draws into the game's swap chain, which Meridian's own CEF
+    // window draws into the game's swap chain, which UIPlatform's own CEF
     // composition overdraws — the candidate appeared blurred and flickering
     // underneath its UI. When the capture is lost (no-field), the bridge
     // reports false again and this window becomes the fallback surface.
-    if (Hooks::MeridianBridge::OwnsCandidateUi())
+    if (Hooks::UIPlatformBridge::OwnsCandidateUi())
     {
         return;
     }

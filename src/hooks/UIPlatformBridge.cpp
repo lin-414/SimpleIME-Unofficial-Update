@@ -1,133 +1,65 @@
 //
-// Meridian UI (CEF) text-input bridge.
+// NirnLabUIPlatform (CEF) text-input bridge.
 //
-// Meridian-based UIs (e.g. Tailor) render through CEF and live entirely
-// outside Skyrim's menu stack, so Scaleform char-event injection never reaches
-// their DOM text fields. This bridge observes Meridian's *public* interfaces
-// through two backends that feed one session machinery:
+// UIPlatform-based mod UIs render through CEF and live entirely outside
+// Skyrim's menu stack, so Scaleform char-event injection never reaches their
+// DOM text fields. NirnLabBridge negotiates IUIPlatformAPI over SKSE
+// messaging, tracks browsers via AddOrGetBrowser and reports SetBrowserFocused
+// events into this unit; the focused browser is captured here and committed
+// IME text is delivered into its DOM field via ExecuteJavaScript +
+// document.execCommand, which emits the native `input` events the web UI
+// listens for.
 //
-//   * NirnLabUIPlatform ("UIPlatform", the current Meridian successor) —
-//     NirnLabBridge negotiates IUIPlatformAPI over SKSE messaging, tracks
-//     browsers via AddOrGetBrowser and reports SetBrowserFocused events into
-//     this unit. PRIMARY backend; covers UIPlatform-based UIs (SkipQuestNG
-//     etc.) that View/1 cannot see.
-//   * Meridian.View/1 (MeridianUI.dll, Meridian 1.0-era) — negotiates the
-//     extension and hooks the `TryFocus` vtable slot. FALLBACK backend for
-//     older UIs.
-//
-// The focused view/browser is captured and committed IME text is delivered
-// into the focused DOM field via ExecuteJavaScript + document.execCommand,
-// which emits the native `input` events the web UI listens for.
-//
-#include "hooks/MeridianBridge.h"
+#include "hooks/UIPlatformBridge.h"
+
+#include "ime/CandidateLabels.h"
+
+#include "hooks/SessionStatus.h"
 
 #include "ImeApp.h"
 #include "ImeWnd.hpp"
 #include "core/State.h"
 #include "hooks/BridgeGate.h"
-#include "hooks/MeridianApi.h"
-#include "hooks/MeridianBridgeLogic.h"
-#include "hooks/MeridianBridgeScript.h"
 #include "hooks/NirnLabApi.h"
 #include "hooks/NirnLabBridge.h"
 #include "hooks/ScopeFlag.h"
+#include "hooks/UIPlatformBridgeLogic.h"
+#include "hooks/UIPlatformBridgeScript.h"
 #include "ime/ImeController.h"
 #include "log.h"
-#include "MeridianUI/ViewAPI.h"
 #include "NirnLabUIPlatform/API.h"
 
 #include <Windows.h>
 
 #include <atomic>
-#include <cstring>
 #include <deque>
 #include <mutex>
 #include <string>
 
-namespace Hooks::MeridianBridge
+namespace Hooks::UIPlatformBridge
 {
 namespace
 {
-using namespace ::Meridian::UI::View;
 
-using API     = IViewAPI;
-using View    = ViewHandle;
-using Result  = FocusResult;
-using Mode    = FocusMode;
-using FocusFn = Result (*)(API *, View, Mode);
-
-/// REL::safe_write's assert is compiled out in NDEBUG, so a failed
-/// VirtualProtect silently no-ops: verify the slot before the write and read
-/// it back afterwards.
-bool PatchVtableSlot(void *slot, std::uintptr_t hook, std::uintptr_t expected, const char *what)
-{
-    const auto slotAddress = reinterpret_cast<std::uintptr_t>(slot);
-    if (std::memcmp(slot, &expected, sizeof(expected)) != 0)
-    {
-        logger::error("Vtable verify failed before write: {} slot at {:#x}", what, slotAddress);
-        return false;
-    }
-    REL::safe_write(slotAddress, hook);
-    if (std::memcmp(slot, &hook, sizeof(hook)) != 0)
-    {
-        logger::error("Vtable patch did not stick: {} slot at {:#x}", what, slotAddress);
-        return false;
-    }
-    return true;
-}
-
-/// Log-friendly name of a backend install state (the settings UI renders the
-/// full tokens from the same enum).
-const char *StateToken(const SupportState state)
-{
-    switch (state)
-    {
-        case SupportState::Pending:
-            return "pending";
-        case SupportState::Off:
-            return "off";
-        case SupportState::Standoff:
-            return "standoff";
-        case SupportState::NotDetected:
-            return "not-detected";
-        case SupportState::Failed:
-            return "failed";
-        case SupportState::Active:
-            return "active";
-    }
-    return "unknown";
-}
-
-// MSVC x64 View/1 vtable layout: [0] deleting dtor, [1] CreateView,
-// [2] DestroyView, [3] IsValid, [4] IsReady, [5] RegisterListener,
-// [6] ExecuteJavaScript, [7] Show, [8] Hide, [9] TryFocus, [10] Unfocus.
-// Only TryFocus is hooked (the slot the first-generation technique ships on),
-// keeping the layout-assumption exposure minimal. Focus loss and destroyed
-// views are caught by the Tick() HasFocus backstop instead of an Unfocus hook.
-constexpr std::size_t SLOT_TRY_FOCUS = 9;
 
 // ---- state ------------------------------------------------------------
-// The Meridian API calls happen inside the hooks (game thread) and inside
+// The UIPlatform API calls happen inside the hooks (game thread) and inside
 // Tick, which has TWO callers: ImeMenu::PostDisplay (game thread) and
 // ImeApp::PresentHook (render thread, the fallback frame driver). Tick is
 // written for a single execution at a time — the single-flight guard at its
 // top makes the second caller skip while one Tick body runs, so the two
 // frame drivers never interleave capture/flush/overlay work. The JS listener
-// callback arrives on Meridian's CEF thread and only touches atomics; the
+// callback arrives on the host's CEF thread and only touches atomics; the
 // IME thread only appends to the mutex-guarded pending queue.
-API *                   s_api          = nullptr; ///< written once on the main thread, never null-ed while live
-FocusFn                 s_originalTryFocus = nullptr;
-std::atomic<View>       s_focusedView{0};
 std::atomic<bool>       s_captureReady{false};
 std::atomic<bool>       s_enabled{false};    ///< config gate, latched at Install
-std::atomic<SupportState> s_state{SupportState::Pending}; ///< View/1 backend install outcome
 std::atomic<std::uint64_t> s_sequence{0};    ///< session id; validated in every listener payload
 std::atomic<std::uint64_t> s_lastCaptureAttemptMs{0};
 std::atomic<bool>       s_listenerAlive{true};
 std::atomic<std::uint32_t> s_silentCaptureAttempts{0};
 std::atomic<bool>       s_warnedNoField{false};
 std::atomic<bool>       s_tickInFlight{false};   ///< single-flight guard: one Tick body at a time
-View                    s_listenerView = 0;      ///< Tick body only (single-flight guard in Tick)
+
 ::NL::CEF::IBrowser *   s_callbackBrowser = nullptr; ///< Tick body only (single-flight guard in Tick)
 std::mutex              s_pendingMutex;
 std::deque<char16_t>    s_pending;               ///< UTF-16 units awaiting the DOM
@@ -140,7 +72,7 @@ std::deque<char16_t>    s_pending;               ///< UTF-16 units awaiting the 
 // host's own leak path delivered it first.
 std::uint64_t           s_lastCompositionEndMs = 0;
 constexpr std::uint64_t TRAIL_SPACE_DROP_MS = 300;
-// Set when a Meridian view gains focus: one capture probe right away, so the
+// Set when a UIPlatform browser gains focus: one capture probe right away, so the
 // DOM leak baseline exists before the user's first keystroke (the first
 // composition otherwise races the capture round-trip and its first leaked
 // character escapes the strip).
@@ -179,72 +111,62 @@ std::atomic<bool> s_themeRefreshPending{false};
 std::string       s_themeCss;
 std::string       s_themeCssPushed;
 
-// The text never becomes code: JsString() (MeridianBridgeLogic.h) emits every
+// The text never becomes code: JsString() (UIPlatformBridgeLogic.h) emits every
 // UTF-16 unit as a \uXXXX escape, so the payload is a plain JS string literal
 // regardless of its content.
 
-// The UIPlatform backend's focused browser (NirnLabBridge owns its lifetime:
-// a focused browser is pinned with a host reference, so the pointer stays
-// valid for as long as it is stored here — see NirnLabBridge.cpp).
+// The focused browser (NirnLabBridge owns its lifetime: a focused browser is
+// pinned with a host reference, so the pointer stays valid for as long as it
+// is stored here — see NirnLabBridge.cpp). Focus changes are reported by the
+// UIPlatform backend; there is no second focus source.
 std::atomic<::NL::CEF::IBrowser *> s_focusedBrowser{nullptr};
 
-// One session target at a time: whichever of the two backends last reported
-// focus. Focus transitions clear the other backend's marker first, so the
-// atomics are never both live.
+// The session target: the browser that currently holds focus.
 struct Target
 {
-    View                view    = 0;
     ::NL::CEF::IBrowser *browser = nullptr;
 
-    [[nodiscard]] bool Valid() const { return view != 0 || browser != nullptr; }
+    [[nodiscard]] bool Valid() const { return browser != nullptr; }
 };
 
 Target ResolveTarget()
 {
-    Target target;
-    target.browser = s_focusedBrowser.load(std::memory_order_acquire);
-    target.view    = target.browser == nullptr ? s_focusedView.load(std::memory_order_acquire) : 0;
-    return target;
+    return Target{.browser = s_focusedBrowser.load(std::memory_order_acquire)};
 }
 
-// Run one script on the target. Returns false only for the View/1 backend's
-// synchronous rejection; the UIPlatform ExecuteJavaScript is fire-and-forget
-// (the host caches scripts until the page has loaded and replays them), so
-// the session deadline backstop covers a stalled delivery there.
+// Run one script on the target. UIPlatform ExecuteJavaScript is
+// fire-and-forget (the host caches scripts until the page has loaded and
+// replays them), so a stalled delivery is covered by the session deadline
+// backstop in Tick instead of a return value here.
 bool ExecuteJs(const Target &target, const char *script)
 {
-    if (target.browser != nullptr)
+    if (target.browser == nullptr)
     {
-        target.browser->ExecuteJavaScript(script);
-        return true;
+        return false;
     }
-    return s_api != nullptr && target.view != 0 && s_api->ExecuteJavaScript(target.view, script);
+    target.browser->ExecuteJavaScript(script);
+    return true;
 }
 
-// Backstop: is the target still alive and focused? For a browser this reads
-// the host's focus flag (a plain bool under the host's own mutex); for a view
-// it asks the View/1 API, which validates the handle internally.
+// Backstop: is the target still alive and focused? Reads the host's focus
+// flag (a plain bool under the host's own mutex).
 bool TargetAlive(const Target &target)
 {
-    if (target.browser != nullptr)
-    {
-        return target.browser->IsBrowserFocused();
-    }
-    return s_api != nullptr && target.view != 0 && s_api->IsReady(target.view) && s_api->HasFocus(target.view);
+    return target.browser != nullptr && target.browser->IsBrowserFocused();
 }
 
 
 
 // ---- focus tracking ---------------------------------------------------
 
-// Defined in the CEF-thread listener section below; both backends converge
-// here (View/1 named-listener payloads, UIPlatform SimpleIME.result args).
+// Defined in the CEF-thread listener section below; the page→host callback
+// (SimpleIME.result args) and the candidate-pick channel converge here.
 void OnListenerPayload(const char *payload);
 
 // Re-evaluate the IME decision on the IME thread: IsShouldEnableIme() now
-// includes Meridian focus, so a sync enables the IME when a view or browser
-// gains focus and disables it when the last one loses it (unless a Scaleform
-// text entry or keepImeOpen keeps it on).
+// includes UIPlatform focus, so a sync enables the IME when a browser gains
+// focus and disables it when it loses it (unless a Scaleform text entry or
+// keepImeOpen keeps it on).
 void RequestImeSync()
 {
     Ime::ImeController::GetInstance()->SyncImeStateIfReady();
@@ -289,121 +211,55 @@ void ClearSessionState()
     s_lastUiActive = false;
 }
 
-/// Which backend a focus event belongs to (the two report different target
-/// types but share one session spine).
-enum class FocusBackend
+/// Focus-gained transition: enable gate, same-target early-exit, session
+/// begin, IME sync.
+void HandleFocusGained(::NL::CEF::IBrowser *browser)
 {
-    View,    ///< Meridian.View/1 vtable path (handle-based)
-    Browser, ///< UIPlatform path (pinned IBrowser*)
-};
-
-/// Shared spine of the two focus-gained transitions: enable gate, same-target
-/// early-exit, clear the other backend's marker, session begin, IME sync.
-void HandleFocusGained(const FocusBackend backend, const View view, ::NL::CEF::IBrowser *browser)
-{
-    // The vtable detour is never removed, so after Uninstall (app teardown) it
-    // keeps firing: a late focus event must not resurrect session state or
-    // spam IME-sync tasks into a shutting-down controller.
-    if (!s_enabled.load() || (backend == FocusBackend::Browser && browser == nullptr))
+    SessionStatus::Acquire(SessionStatusLogic::Owner::UiPlatform);
+    // NirnLabBridge's hooks are never removed, so after Uninstall (app
+    // teardown) they keep firing: a late focus event must not resurrect
+    // session state or spam IME-sync tasks into a shutting-down controller.
+    if (!s_enabled.load() || browser == nullptr)
     {
         return;
     }
-    // Repeat TryFocus / SetBrowserFocused for the already-focused target (a UI
+    // SetBrowserFocused repeated for the already-focused browser (a UI
     // re-asserting focus): the session state for it is live and re-arming it
     // (capture probe, theme push, IME sync) would only churn.
-    const bool sameTarget = backend == FocusBackend::View ? s_focusedView.load() == view
-                                                          : s_focusedBrowser.load() == browser;
-    if (sameTarget)
+    if (s_focusedBrowser.load() == browser)
     {
         return;
     }
-    if (backend == FocusBackend::View)
-    {
-        // Set the new marker BEFORE dropping the other backend's: with both
-        // empty, Tick's ResolveTarget() sees no target and clears s_pending,
-        // dropping a commit that races the migration. The transient
-        // double-mark is safe — ResolveTarget() prefers the browser.
-        s_focusedView = view;
-        if (s_focusedBrowser.exchange(nullptr) != nullptr)
-        {
-            logger::info("Meridian focus moved from a UIPlatform browser to view {:x}", view);
-        }
-    }
-    else
-    {
-        s_focusedBrowser = browser;
-        if (s_focusedView.exchange(0) != 0)
-        {
-            logger::info("Meridian focus moved from a View/1 view to a UIPlatform browser");
-        }
-    }
+    s_focusedBrowser = browser;
     BeginSession();
-    if (backend == FocusBackend::View)
-    {
-        logger::info("Meridian view {:x} gained focus, IME sync requested", view);
-    }
-    else
-    {
-        logger::info("UIPlatform browser {:x} gained focus, IME sync requested",
-                     reinterpret_cast<std::uintptr_t>(browser));
-    }
+    logger::info("UIPlatform browser {:x} gained focus, IME sync requested",
+                 reinterpret_cast<std::uintptr_t>(browser));
     RequestImeSync();
 }
 
-/// Shared spine of the two focus-lost transitions: owner CAS, session state
-/// teardown, DOM panel clear, IME sync. A stale or duplicate report for a
-/// session that already ended leaves everything untouched.
-void HandleFocusLost(const FocusBackend backend, const View view, ::NL::CEF::IBrowser *browser)
+/// Focus-lost transition: owner CAS, session state teardown, DOM panel clear,
+/// IME sync. A stale or duplicate report for a session that already ended
+/// leaves everything untouched.
+void HandleFocusLost(::NL::CEF::IBrowser *browser)
 {
-    if (backend == FocusBackend::View)
+    if (browser == nullptr)
     {
-        View expected = view;
-        if (!s_focusedView.compare_exchange_strong(expected, 0))
-        {
-            return;
-        }
+        return;
     }
-    else
+    NL::CEF::IBrowser *expected = browser;
+    if (!s_focusedBrowser.compare_exchange_strong(expected, nullptr))
     {
-        if (browser == nullptr)
-        {
-            return;
-        }
-        NL::CEF::IBrowser *expected = browser;
-        if (!s_focusedBrowser.compare_exchange_strong(expected, nullptr))
-        {
-            return;
-        }
+        return;
     }
     ClearSessionState();
-    // Best effort: the view may already be destroyed (ExecuteJavaScript just
-    // returns false); the pin (NirnLabBridge) keeps a browser pointer valid
-    // through this call. Either way the DOM panel must not survive the
-    // session into a later focus of the same target.
-    ExecuteJs(backend == FocusBackend::View ? Target{.view = view} : Target{.browser = browser}, UI_CLEAR_SCRIPT);
-    if (backend == FocusBackend::View)
-    {
-        logger::info("Meridian view {:x} lost focus, IME sync requested", view);
-    }
-    else
-    {
-        logger::info("UIPlatform browser {:x} lost focus, IME sync requested",
-                     reinterpret_cast<std::uintptr_t>(browser));
-    }
+    // Best effort: the pin (NirnLabBridge) keeps the browser pointer valid
+    // through this call. Either way the DOM panel must not survive the session
+    // into a later focus of the same browser.
+    ExecuteJs(Target{.browser = browser}, UI_CLEAR_SCRIPT);
+    logger::info("UIPlatform browser {:x} lost focus, IME sync requested",
+                 reinterpret_cast<std::uintptr_t>(browser));
+    SessionStatus::Release(SessionStatusLogic::Owner::UiPlatform, SessionStatusLogic::EndReason::FocusLost);
     RequestImeSync();
-}
-
-void OnViewFocused(const View view)
-{
-    HandleFocusGained(FocusBackend::View, view, nullptr);
-}
-
-void OnViewFocusGone(const View view)
-{
-    // Called from the Tick backstop (game thread) when Meridian no longer
-    // reports the view as focused — covers both a clean Unfocus we chose not
-    // to hook and a destroyed view.
-    HandleFocusLost(FocusBackend::View, view, nullptr);
 }
 
 // The UIPlatform focus entry points (OnBrowserFocused / OnBrowserFocusGone /
@@ -412,29 +268,17 @@ void OnViewFocusGone(const View view)
 // boundaries, and the anonymous-namespace helpers they use (BeginSession,
 // ClearSessionState, ExecuteJs, OnListenerPayload) stay file-local.
 
-// Vtable detour. Installed once, never removed (Uninstall only stops using
-// the API pointer); it is passthrough-safe without it.
-Result HookedTryFocus(API *self, const View view, const Mode mode)
-{
-    const Result result = s_originalTryFocus(self, view, mode);
-    if (result == Result::Granted || result == Result::AlreadyFocused)
-    {
-        OnViewFocused(view);
-    }
-    return result;
-}
-
 // ---- CEF-thread listener ---------------------------------------------
 
 void OnListenerPayload(const char *payload)
 {
-    using MeridianBridgeLogic::ListenerOutcome;
+    using UIPlatformBridgeLogic::ListenerOutcome;
     const auto seq = s_sequence.load();
     // Candidate picks (<id>:pick:<n> from the DOM overlay) must be matched
     // before the generic status parse, which would classify them as Failed
     // and churn a pointless re-capture.
     std::uint32_t pickIndex = 0;
-    if (MeridianBridgeLogic::TryParsePickPayload(seq, payload, pickIndex))
+    if (UIPlatformBridgeLogic::TryParsePickPayload(seq, payload, pickIndex))
     {
         std::lock_guard lock(s_pendingMutex);
         s_silentCaptureAttempts = 0;
@@ -445,8 +289,20 @@ void OnListenerPayload(const char *payload)
         if (const auto result = Ime::ImeController::GetInstance()->CommitCandidate(pickIndex);
             !Ime::IImeModule::IsSuccess(result))
         {
-            logger::error("Meridian candidate pick {} was not dispatched", pickIndex);
+            logger::error("UIPlatform candidate pick {} was not dispatched", pickIndex);
         }
+        return;
+    }
+    int pageDelta = 0;
+    if (UIPlatformBridgeLogic::TryParsePagePayload(seq, payload, pageDelta))
+    {
+        std::lock_guard lock(s_pendingMutex);
+        s_silentCaptureAttempts = 0;
+        s_listenerAlive         = true;
+        // Same marshalling rule as the candidate pick: the controller queues the
+        // request onto the IME thread.
+        Ime::ImeController::GetInstance()->ChangeCandidatePage(pageDelta);
+        logger::debug("UIPlatform page control: committed a page change of {}", pageDelta);
         return;
     }
     ListenerOutcome outcome = ListenerOutcome::Ignore;
@@ -455,7 +311,7 @@ void OnListenerPayload(const char *payload)
         // inFlight bookkeeping, which the CEF thread and the game thread both
         // touch.
         std::lock_guard lock(s_pendingMutex);
-        outcome = MeridianBridgeLogic::ParseListenerPayload(seq, payload);
+        outcome = UIPlatformBridgeLogic::ParseListenerPayload(seq, payload);
         if (outcome == ListenerOutcome::Ignore)
         {
             return; // stale session (listener outlives captures)
@@ -478,7 +334,7 @@ void OnListenerPayload(const char *payload)
                     std::lock_guard lock(s_uiMutex);
                     s_lastUiScript.clear();
                 }
-                logger::debug("Meridian capture session {} ready", seq);
+                logger::debug("UIPlatform capture session {} ready", seq);
                 break;
             case ListenerOutcome::Inserted:
                 s_inFlight.clear();
@@ -506,38 +362,22 @@ void OnListenerPayload(const char *payload)
     {
         if (!s_warnedNoField.exchange(true))
         {
-            logger::info("Meridian view has no focused text field; committed text is dropped until one is focused");
+            logger::info("UIPlatform browser has no focused text field; committed text is dropped until one is focused");
         }
     }
     else if (outcome == ListenerOutcome::Failed)
     {
-        logger::debug("Meridian capture session {} reported a failure; re-capturing", seq);
+        logger::debug("UIPlatform capture session {} reported a failure; re-capturing", seq);
     }
 }
 
 // ---- game-thread Tick helpers ----------------------------------------
 
-// The page→host channel differs per backend: View/1 registers a named
-// listener per view (its callback list is per view handle), while a
-// UIPlatform browser gets one process-wide JS binding (SimpleIME.result).
-// Registration is idempotent on both hosts, and the silence-detector in
-// TryCapture re-registers whenever payloads stop arriving (a binding can die
-// with a destroyed view or a page navigation that cleared the callbacks).
-
-bool EnsureViewListenerRegistered(const View view)
-{
-    if (s_listenerView == view && s_listenerAlive.load())
-    {
-        return true;
-    }
-    if (!s_api->RegisterListener(view, "simpleIMEResult", [](const char *payload) { OnListenerPayload(payload); }))
-    {
-        logger::warn("Meridian RegisterListener failed for view {:x}", view);
-        return false;
-    }
-    s_listenerView = view;
-    return true;
-}
+// The page→host channel is one process-wide JS binding (SimpleIME.result)
+// per browser. Registration is idempotent on the host, and the
+// silence-detector in TryCapture re-registers whenever payloads stop arriving
+// (a binding can die with a destroyed browser or a page navigation that
+// cleared the callbacks).
 
 bool EnsureBrowserListenerRegistered(NL::CEF::IBrowser *browser)
 {
@@ -556,27 +396,19 @@ bool EnsureBrowserListenerRegistered(NL::CEF::IBrowser *browser)
         // NirnLab serializes each JS argument as a JSON value; our payload is
         // the string literal inside it.
         std::string decoded;
-        if (!MeridianBridgeLogic::TryDecodeJsonStringArg(args[0], decoded))
+        if (!UIPlatformBridgeLogic::TryDecodeJsonStringArg(args[0], decoded))
         {
             return;
         }
         OnListenerPayload(decoded.c_str());
     };
-    info.callbackData.executeInGameThread = false; // host's CEF thread, like the View/1 listener
+    info.callbackData.executeInGameThread = false; // the page→host callback thread
     info.callbackData.isEventFunction     = false;
     browser->AddFunctionCallback(info);
     s_callbackBrowser = browser;
     return true;
 }
 
-bool EnsureListenerRegistered(const Target &target)
-{
-    if (target.browser != nullptr)
-    {
-        return EnsureBrowserListenerRegistered(target.browser);
-    }
-    return EnsureViewListenerRegistered(target.view);
-}
 
 void TryCapture(const Target &target, const std::uint64_t now)
 {
@@ -586,7 +418,7 @@ void TryCapture(const Target &target, const std::uint64_t now)
         return;
     }
     s_lastCaptureAttemptMs = now;
-    if (!EnsureListenerRegistered(target))
+    if (!EnsureBrowserListenerRegistered(target.browser))
     {
         return;
     }
@@ -595,7 +427,7 @@ void TryCapture(const Target &target, const std::uint64_t now)
     script += ";window.__simpleIME.capture(" + std::to_string(id) + ");";
     if (ExecuteJs(target, script.c_str()))
     {
-        logger::debug("Meridian capture requested (session {})", id);
+        logger::debug("UIPlatform capture requested (session {})", id);
         // If no status ever arrives, the listener binding is dead: re-register.
         if (++s_silentCaptureAttempts >= LISTENER_SILENCE_LIMIT)
         {
@@ -605,7 +437,8 @@ void TryCapture(const Target &target, const std::uint64_t now)
     }
     else
     {
-        logger::warn("Meridian ExecuteJavaScript(capture) failed for view {:x}", target.view);
+        logger::warn("UIPlatform ExecuteJavaScript(capture) failed for browser {:x}",
+                      reinterpret_cast<std::uintptr_t>(target.browser));
     }
 }
 
@@ -646,11 +479,11 @@ void FlushPending(const Target &target, const std::uint64_t now)
     // arriving just after a session's final push is the commit trail, not text.
     if (chunk == u" " && now - s_lastCompositionEndMs <= TRAIL_SPACE_DROP_MS)
     {
-        logger::debug("Dropped the commit-trail space after a Meridian composition");
+        logger::debug("Dropped the commit-trail space after a UIPlatform composition");
         return;
     }
     const std::string script = "if(window.__simpleIME)window.__simpleIME.commit(" + std::to_string(s_sequence.load()) +
-                               "," + MeridianBridgeLogic::JsString(chunk) + ");";
+                               "," + UIPlatformBridgeLogic::JsString(chunk) + ");";
     {
         // Arm in-flight BEFORE the send: the CEF ack (OnListenerPayload) can
         // land between ExecuteJavaScript returning and a later lock being
@@ -662,7 +495,8 @@ void FlushPending(const Target &target, const std::uint64_t now)
     }
     if (!ExecuteJs(target, script.c_str()))
     {
-        logger::warn("Meridian ExecuteJavaScript(commit) failed for view {:x}", target.view);
+        logger::warn("UIPlatform ExecuteJavaScript(commit) failed for browser {:x}",
+                     reinterpret_cast<std::uintptr_t>(target.browser));
         std::lock_guard lock(s_pendingMutex);
         s_captureReady = false; // re-capture; the chunk goes back on failure report
         // The script never ran, so no ack will come for it: un-arm the chunk
@@ -680,19 +514,19 @@ std::string JsStringOf(const std::wstring &text)
 {
     static_assert(sizeof(wchar_t) == sizeof(char16_t));
     const auto *const data = reinterpret_cast<const char16_t *>(text.data());
-    return MeridianBridgeLogic::JsString({data, data + text.size()});
+    return UIPlatformBridgeLogic::JsString({data, data + text.size()});
 }
 
 std::string JsStringOf(const std::string &utf8)
 {
     if (utf8.empty())
     {
-        return MeridianBridgeLogic::JsString({});
+        return UIPlatformBridgeLogic::JsString({});
     }
     const int wideLength = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
     if (wideLength <= 0)
     {
-        return MeridianBridgeLogic::JsString({});
+        return UIPlatformBridgeLogic::JsString({});
     }
     std::wstring wide(static_cast<std::size_t>(wideLength), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), wideLength);
@@ -707,6 +541,9 @@ std::string BuildUiScript(const Ime::CompositionInfo &composition, const Ime::Ca
 {
     std::string script = "if(window.__simpleIME&&window.__simpleIME.ui)window.__simpleIME.ui(";
     script += JsStringOf(composition.documentText);
+    // Items carry the split halves instead of the baked "{n}. {word}" label: the
+    // split now exists once, in Ime::CandidateLabels, and the page-side half no
+    // longer needs a regular expression that could drift from it.
     script += ",[";
     const auto &list = candidates.CandidateList();
     for (std::size_t i = 0; i < list.size(); ++i)
@@ -715,12 +552,33 @@ std::string BuildUiScript(const Ime::CompositionInfo &composition, const Ime::Ca
         {
             script += ',';
         }
-        script += JsStringOf(list[i]);
+        const auto parts = Ime::CandidateLabels::SplitNumber(list[i]);
+        script += "{\"n\":";
+        script += JsStringOf(std::string(parts.number));
+        script += ",\"w\":";
+        script += JsStringOf(std::string(parts.word));
+        script += "}";
     }
     script += "],";
     script += std::to_string(candidates.Selection());
     script += ',';
     script += vertical ? "true" : "false";
+    script += ',';
+    // Page geometry: the DOM panel never had a page control (a UIPlatform session
+    // could not turn pages at all), and the ImGui window already shows one from the
+    // same CandidateUi fields.
+    if (candidates.PageCount() > 1)
+    {
+        script += "{\"i\":";
+        script += std::to_string(candidates.CurrentPage());
+        script += ",\"c\":";
+        script += std::to_string(candidates.PageCount());
+        script += "}";
+    }
+    else
+    {
+        script += "null";
+    }
     script += ");";
     return script;
 }
@@ -805,18 +663,18 @@ void PushCandidateOverlay(const Target &target)
 } // namespace
 
 // ---- UIPlatform backend entry points (see NirnLabBridge.cpp) ----------
-// Public: the UIPlatform focus events funnel into the same session machinery
-// the View/1 hooks drive. Only the session state (atomics above) is shared;
-// everything they touch lives in the anonymous namespace.
+// Public: the UIPlatform focus events drive the session machinery. Only the
+// session state (atomics above) is shared; everything they touch lives in the
+// anonymous namespace.
 
 void OnBrowserFocused(NL::CEF::IBrowser *browser)
 {
-    HandleFocusGained(FocusBackend::Browser, 0, browser);
+    HandleFocusGained(browser);
 }
 
 void OnBrowserFocusGone(NL::CEF::IBrowser *browser)
 {
-    HandleFocusLost(FocusBackend::Browser, 0, browser);
+    HandleFocusLost(browser);
 }
 
 void OnBackendListenerPayload(const char *payload)
@@ -832,104 +690,17 @@ void OnBackendListenerPayload(const char *payload)
 
 void Install()
 {
-    if (s_api != nullptr)
+    s_enabled = Ime::ImeApp::GetInstance().GetSettings().input.uiPlatformSupport;
+    if (!BridgeGate::ConfigOpen(s_enabled.load(), "UIPlatform input support"))
     {
         return;
     }
-    s_enabled = Ime::ImeApp::GetInstance().GetSettings().input.meridianSupport;
-    if (!BridgeGate::ConfigOpen(s_enabled.load(), "Meridian support"))
-    {
-        s_state = SupportState::Off;
-        return;
-    }
-    // Mutual exclusion: another plugin may hook the same View/1 TryFocus slot
-    // and run its own commit bridge; two plugins typing into Meridian at once
-    // would double-handle every focus change and every character. When that
-    // DLL (checked below) is present, this backend stands down. The UIPlatform
-    // backend is untouched, and Prisma avoidance is unaffected (read-only).
-    if (!BridgeGate::ClearOfRival(L"SkyrimTextBridge.dll", "Skyrim-Text-Bridge",
-                                  "SimpleIME's Meridian View/1 input support"))
-    {
-        s_state = SupportState::Standoff;
-        return;
-    }
-    const HMODULE module = GetModuleHandleW(L"MeridianUI.dll");
-    if (module == nullptr)
-    {
-        // No MeridianUI.dll: only the UIPlatform backend can serve Meridian
-        // UIs here; its outcome decides the combined State() below.
-        s_state = SupportState::NotDetected;
-        logger::info("MeridianUI.dll not loaded; Meridian View/1 support stays off (UIPlatform backend: {})",
-                     StateToken(NirnLabBridge::State()));
-        return;
-    }
-    const auto query = reinterpret_cast<QueryMeridianExtensionFn>(GetProcAddress(module, "QueryMeridianExtension"));
-    if (query == nullptr)
-    {
-        s_state = SupportState::Failed;
-        logger::warn("MeridianUI.dll has no QueryMeridianExtension export; Meridian View/1 support unavailable");
-        return;
-    }
-    s_api = RequestMeridianView(query);
-    if (s_api == nullptr)
-    {
-        s_state = SupportState::Failed;
-        logger::warn("Meridian.View/1 negotiation failed; Meridian View/1 support unavailable");
-        return;
-    }
-    // Hook the PUBLIC interface's vtable. This relies on the MSVC x64 layout
-    // of the published View/1 header (the single slot the first-generation
-    // technique ships on); a layout mismatch would divert an unrelated slot.
-    std::uintptr_t **table = *reinterpret_cast<std::uintptr_t ***>(s_api);
-    s_originalTryFocus = reinterpret_cast<FocusFn>(table[SLOT_TRY_FOCUS]);
-    if (!PatchVtableSlot(&table[SLOT_TRY_FOCUS], reinterpret_cast<std::uintptr_t>(&HookedTryFocus),
-                         reinterpret_cast<std::uintptr_t>(s_originalTryFocus), "Meridian View/1 TryFocus"))
-    {
-        s_state = SupportState::Failed;
-        return;
-    }
-    s_state = SupportState::Active;
-    logger::info("Meridian View/1 focus observer installed (fallback backend; UIPlatform backend: {})",
-                 StateToken(NirnLabBridge::State()));
-}
-
-SupportState State()
-{
-    // The combined install outcome for the settings UI: the UIPlatform
-    // backend (primary) and the View/1 backend (fallback) report separately,
-    // and this folds them into one token. Anything live counts as Active; a
-    // View/1 standoff (competing hook present) without a live UIPlatform
-    // backend stays Standoff.
-    const auto uiPlatform = NirnLabBridge::State();
-    const auto view       = s_state.load(std::memory_order_acquire);
-    if (view == SupportState::Off || uiPlatform == SupportState::Off)
-    {
-        return SupportState::Off;
-    }
-    if (view == SupportState::Active || uiPlatform == SupportState::Active)
-    {
-        return SupportState::Active;
-    }
-    if (view == SupportState::Standoff)
-    {
-        return SupportState::Standoff;
-    }
-    if (view == SupportState::Failed || uiPlatform == SupportState::Failed)
-    {
-        return SupportState::Failed;
-    }
-    if (view == SupportState::Pending || uiPlatform == SupportState::Pending)
-    {
-        return SupportState::Pending;
-    }
-    return SupportState::NotDetected;
-}
-
-SupportState ViewBackendState()
-{
-    // The View/1 fallback backend's own install outcome, un-folded; see
-    // State() for the combined token.
-    return s_state.load(std::memory_order_acquire);
+    // Nothing is hooked here: NirnLabBridge negotiates the host interface and
+    // owns the focus observer, so this unit only has to latch the config gate
+    // and arm the session machinery. Prisma avoidance is unaffected (its
+    // bridge is independent and read-only towards this one).
+    logger::debug("UIPlatform input bridge enabled; focus events arrive from the NirnLabUIPlatform backend ({})",
+                  static_cast<int>(NirnLabBridge::State()));
 }
 
 void Uninstall()
@@ -942,15 +713,9 @@ void Uninstall()
     {
         OnBrowserFocusGone(browser);
     }
-    if (const auto view = s_focusedView.load(); view != 0)
-    {
-        HandleFocusLost(FocusBackend::View, view, nullptr);
-    }
     s_enabled         = false;
-    s_focusedView     = 0;
     s_focusedBrowser  = nullptr;
     s_captureReady    = false;
-    s_listenerView    = 0;
     s_callbackBrowser = nullptr;
     ClearSessionState();
     {
@@ -961,7 +726,7 @@ void Uninstall()
 
 bool HasFocus()
 {
-    return s_focusedView.load() != 0 || s_focusedBrowser.load() != nullptr;
+    return s_focusedBrowser.load() != nullptr;
 }
 
 bool ShouldRoute()
@@ -1066,8 +831,7 @@ bool OwnsCandidateUi()
     // (capture reporting no-field) keeps the ImGui candidate window as the
     // fallback surface, matching how committed text is dropped without a
     // field anyway.
-    return s_enabled.load() && (s_focusedView.load() != 0 || s_focusedBrowser.load() != nullptr) &&
-           s_captureReady.load();
+    return s_enabled.load() && s_focusedBrowser.load() != nullptr && s_captureReady.load();
 }
 
 void QueueText(const std::wstring_view text)
@@ -1081,7 +845,7 @@ void QueueText(const std::wstring_view text)
     {
         if (s_pending.size() >= MAX_PENDING_UNITS)
         {
-            logger::warn("Meridian text queue overflow; dropping the rest of this commit");
+            logger::warn("UIPlatform text queue overflow; dropping the rest of this commit");
             break;
         }
         s_pending.push_back(static_cast<char16_t>(c));
@@ -1090,11 +854,15 @@ void QueueText(const std::wstring_view text)
 
 void Tick()
 {
-    if (!s_enabled.load() || (s_api == nullptr && s_focusedBrowser.load() == nullptr))
+    if (HasFocus())
+    {
+        SessionStatus::Beat(SessionStatusLogic::Owner::UiPlatform);
+    }
+    if (!s_enabled.load() || s_focusedBrowser.load() == nullptr)
     {
         return;
     }
-    // Single-flight: Tick's state below (s_listenerView, s_callbackBrowser,
+    // Single-flight: Tick's state below (s_callbackBrowser,
     // s_lastCompositionEndMs, the capture/flush throttles) is written for one
     // execution at a time. The two frame drivers (game-thread PostDisplay,
     // render-thread present hook) can overlap around a session transition; the
@@ -1109,8 +877,8 @@ void Tick()
     const Target target = ResolveTarget();
     if (!target.Valid())
     {
-        // No Meridian view or UIPlatform browser focused: nothing may survive
-        // into a later session.
+        // No UIPlatform browser focused: nothing may survive into a later
+        // session.
         {
             std::lock_guard lock(s_pendingMutex);
             s_pending.clear();
@@ -1122,21 +890,12 @@ void Tick()
         s_lastUiActive = false;
         return;
     }
-    // Backstop for a view or browser that lost or was destroyed without
-    // notice.
+    // Backstop for a browser that lost focus or was destroyed without notice.
     if (!TargetAlive(target))
     {
-        if (target.browser != nullptr)
-        {
-            logger::info("UIPlatform browser {:x} is gone; cleaning up session",
-                         reinterpret_cast<std::uintptr_t>(target.browser));
-            OnBrowserFocusGone(target.browser);
-        }
-        else
-        {
-            logger::info("Meridian view {:x} is gone; cleaning up session", target.view);
-            OnViewFocusGone(target.view);
-        }
+        logger::info("UIPlatform browser {:x} is gone; cleaning up session",
+                     reinterpret_cast<std::uintptr_t>(target.browser));
+        OnBrowserFocusGone(target.browser);
         return;
     }
     const auto now = GetTickCount64();
@@ -1149,7 +908,7 @@ void Tick()
         if (s_inFlightMs != 0 && now - s_inFlightMs >= COMMIT_ACK_TIMEOUT_MS)
         {
             logger::warn(
-                "Meridian commit acknowledgment timed out ({} characters may not have been delivered); forcing re-capture",
+                "UIPlatform commit acknowledgment timed out ({} characters may not have been delivered); forcing re-capture",
                 s_inFlight.size());
             s_inFlight.clear();
             s_inFlightMs = 0;
@@ -1203,4 +962,4 @@ void Tick()
     }
     FlushPending(target, now);
 }
-} // namespace Hooks::MeridianBridge
+} // namespace Hooks::UIPlatformBridge

@@ -10,7 +10,9 @@
 #include "RE/U/UIMessage.h"
 #include "core/EventHandler.h"
 #include "core/State.h"
-#include "hooks/MeridianBridge.h"
+#include "dev/MockHost.h"
+#include "hooks/HostRegistry.h"
+#include "hooks/UIPlatformBridge.h"
 #include "hooks/PrismaBridge.h"
 #include "hooks/SkseMenuFrameworkBridge.h"
 #include "hooks/SkseMenuFrameworkBridgeLogic.h"
@@ -266,6 +268,13 @@ void ImeMenu::PostDisplay()
     // Game thread, every frame: deliver queued commits as engine input events
     // (the ring buffers they land in are per-frame, hence the batching).
     Skyrim::DrainPendingCommittedText();
+    // Game thread, every frame: hand text queued by RouteText (IME thread) to the
+    // attached InputHost callback. Same frame discipline as the engine route.
+    Hooks::HostRegistry::DrainPending();
+    // Debug switch (SIMPLEIME_MOCK_HOST): drives a stand-in host through the same
+    // attach / tick / commit path a real mod uses, so the contract is testable
+    // without a game UI. No-op when the variable is absent.
+    Ime::Dev::MockHost::Frame();
 
     // Game thread, every frame: repair a leaked text-entry counter even when no
     // menu event fires after the leak (see Events::PollTextEntryCountConsistency).
@@ -278,9 +287,9 @@ void ImeMenu::PostDisplay()
 
     // Game thread, every frame: refresh the cached Prisma focus state (its
     // query may wait on Ultralight, so it must never run inside a window
-    // procedure) and drive the Meridian DOM commit queue.
+    // procedure) and drive the UIPlatform DOM commit queue.
     Hooks::PrismaBridge::Refresh();
-    Hooks::MeridianBridge::Tick();
+    Hooks::UIPlatformBridge::Tick();
     // SKSEMF session watchdog: its render loop goes silent when the last
     // framework window closes, which would otherwise leave the text-entry
     // lease (and the IME) stuck on.
@@ -308,7 +317,8 @@ void ImeMenu::PostDisplay()
     // what the player is typing into — and it is what closes such UIs (Tailor 3.x
     // reads the pause as focus loss; SKSE Menu Framework fields deactivate).
     const auto &settings           = imeApp.GetSettings();
-    const bool  hostOwnsText       = Hooks::SkseMenuFrameworkBridge::SessionActive() || Skyrim::IsExternalImGuiSurface();
+    const bool  hostOwnsText       = Hooks::SkseMenuFrameworkBridge::SessionActive() || Skyrim::IsExternalImGuiSurface() ||
+                              Hooks::HostRegistry::AnyFocusedHost();
     const bool  settingsWindowOpen = settings.runtimeData.overlayShowing && settings.runtimeData.toolWindowShowing;
     ToolWindowMenu::SyncSettingsWindowPause(settings.input.pauseGameWhileSettingsOpen && settingsWindowOpen && !hostOwnsText);
 }

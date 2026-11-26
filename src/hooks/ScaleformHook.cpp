@@ -10,7 +10,7 @@
 #include "hooks/Hooks.hpp"
 #include "hooks/InputDispatchHook.h"
 #include "hooks/InputDispatchLogic.h"
-#include "hooks/MeridianBridge.h"
+#include "hooks/UIPlatformBridge.h"
 #include "hooks/SkseMenuFrameworkBridge.h"
 #include "ime/ImeController.h"
 #include "log.h"
@@ -248,14 +248,14 @@ struct Scaleform_AllowTextInputHook
 
         Ime::Skyrim::NoteTextEntryCountChange(caller, allow, result);
         SKSE_AllowTextInputFnHandler::OnTextEntryCountChanged(result);
-        // A Meridian UI focusing its DOM text field calls AllowTextInput(true):
+        // A UIPlatform host focusing its DOM text field calls AllowTextInput(true):
         // probe the field right away so the DOM leak baseline (and the candidate
         // panel anchor) exists before the user's first keystroke — at
         // view-focus time the field is not focused yet and the probe reports
         // no-field.
-        if (allow && MeridianBridge::HasFocus())
+        if (allow && UIPlatformBridge::HasFocus())
         {
-            MeridianBridge::RequestCapture();
+            UIPlatformBridge::RequestCapture();
         }
         return result;
     }

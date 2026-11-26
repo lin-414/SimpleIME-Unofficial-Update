@@ -174,7 +174,7 @@ TEST(ConfigurationToSettingsTest, should_set_base_type_member_value_from_configu
 
     EXPECT_EQ(settings.input.enableUnicodePaste, configuration.input.enableUnicodePaste);
     EXPECT_EQ(settings.input.keepImeOpen, configuration.input.keepImeOpen);
-    EXPECT_EQ(settings.input.meridianSupport, configuration.input.meridianSupport);
+    EXPECT_EQ(settings.input.uiPlatformSupport, configuration.input.uiPlatformSupport);
     EXPECT_EQ(settings.input.prismaAvoidance, configuration.input.prismaAvoidance);
     EXPECT_EQ(settings.input.skseMenuFrameworkSupport, configuration.input.skseMenuFrameworkSupport);
     EXPECT_EQ(settings.input.imguiSurfaceInput, configuration.input.imguiSurfaceInput);
@@ -216,7 +216,7 @@ TEST(SettingsRoundTripTest, settings_config_settings_is_a_fixed_point)
         EXPECT_EQ(actual.input.posUpdatePolicy, expected.input.posUpdatePolicy);
         EXPECT_EQ(actual.input.enableUnicodePaste, expected.input.enableUnicodePaste);
         EXPECT_EQ(actual.input.keepImeOpen, expected.input.keepImeOpen);
-        EXPECT_EQ(actual.input.meridianSupport, expected.input.meridianSupport);
+        EXPECT_EQ(actual.input.uiPlatformSupport, expected.input.uiPlatformSupport);
         EXPECT_EQ(actual.input.prismaAvoidance, expected.input.prismaAvoidance);
         EXPECT_EQ(actual.input.skseMenuFrameworkSupport, expected.input.skseMenuFrameworkSupport);
         EXPECT_EQ(actual.input.imguiSurfaceInput, expected.input.imguiSurfaceInput);
@@ -282,8 +282,8 @@ TEST(ConfigurationToSettingsTest, should_convert_default_configuration_to_defaul
     EXPECT_EQ(settings.input.keepImeOpen, defaultSettings.input.keepImeOpen);
     // New UI-framework integration switches default to ON in all three places
     // (GetDefaultConfiguration, GetDefaultSettings, shipped SimpleIME.toml).
-    EXPECT_EQ(settings.input.meridianSupport, defaultSettings.input.meridianSupport);
-    EXPECT_EQ(settings.input.meridianSupport, true);
+    EXPECT_EQ(settings.input.uiPlatformSupport, defaultSettings.input.uiPlatformSupport);
+    EXPECT_EQ(settings.input.uiPlatformSupport, true);
     EXPECT_EQ(settings.input.prismaAvoidance, defaultSettings.input.prismaAvoidance);
     EXPECT_EQ(settings.input.prismaAvoidance, true);
     // The runtime cache must default to 中: with no persisted observation
@@ -419,7 +419,7 @@ TEST(ShippedConfigurationTest, shipped_toml_converts_to_default_settings)
     EXPECT_EQ(shipped.input.posUpdatePolicy, expected.input.posUpdatePolicy);
     EXPECT_EQ(shipped.input.enableUnicodePaste, expected.input.enableUnicodePaste);
     EXPECT_EQ(shipped.input.keepImeOpen, expected.input.keepImeOpen);
-    EXPECT_EQ(shipped.input.meridianSupport, expected.input.meridianSupport);
+    EXPECT_EQ(shipped.input.uiPlatformSupport, expected.input.uiPlatformSupport);
     EXPECT_EQ(shipped.input.prismaAvoidance, expected.input.prismaAvoidance);
     EXPECT_EQ(shipped.input.skseMenuFrameworkSupport, expected.input.skseMenuFrameworkSupport);
     EXPECT_EQ(shipped.input.imguiSurfaceInput, expected.input.imguiSurfaceInput);

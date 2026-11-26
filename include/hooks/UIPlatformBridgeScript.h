@@ -1,15 +1,15 @@
 //
-// The page-side half of the Meridian bridge script.
+// The page-side half of the UIPlatform bridge script.
 //
 // Lives in its own header because the raw-string terminator hazard is a
 // release-grade one (VALIDATION.md: a terminator that swallowed the IIFE
 // closing paren once shipped a broken script inside the DLL) — and because
-// test/MeridianBridge.cjs extracts exactly this file's literal to exercise
+// test/UIPlatformBridge.cjs extracts exactly this file's literal to exercise
 // the shipped bytes in Node.
 //
 #pragma once
 
-namespace Hooks::MeridianBridge
+namespace Hooks::UIPlatformBridge
 {
 // The page-side half of the bridge, injected before every capture (fully
 // idempotent: re-running it on an existing install is a no-op). The
@@ -22,17 +22,17 @@ namespace Hooks::MeridianBridge
 //   window.__simpleIME.theme(css)       replace the panel stylesheet
 //   window.__simpleIME.ui(comp, candidates, selection, vertical)
 //                                          render the composition overlay
-//   reports go to window.SimpleIME.result (UIPlatform binding) or to the
-//   View/1 named listener window.simpleIMEResult — whichever exists.
+//   reports go to window.SimpleIME.result, the binding the host exposes
+//   (window.simpleIMEResult is honoured too, as a defensive fallback).
 //
 // The `ui` entry renders the composition string and candidate list into a
 // floating panel inside the page, anchored to the captured field. The ImGui
-// candidate window cannot serve Meridian sessions — it draws into the game's
-// swap chain, underneath Meridian's own CEF composition (blurred by its
+// candidate window cannot serve UIPlatform sessions — it draws into the game's
+// swap chain, underneath UIPlatform's own CEF composition (blurred by its
 // backdrop, flickering between compositors). A same-document panel sits above
 // the page's own UI by construction.
 //
-// Leak compensation: Meridian's host feeds the focused DOM field the same
+// Leak compensation: UIPlatform's host feeds the focused DOM field the same
 // physical keystrokes the IME is composing with, through its own
 // message-independent input path (AllowTextInput text mode -> char events ->
 // CEF) — the composition's raw pinyin lands in the field next to the
@@ -45,8 +45,8 @@ inline constexpr char BridgeScript[] = R"IMEJS((function(){
     if (window.__simpleIME) return;
 
     // --- status channel --------------------------------------------------
-    // UIPlatform hosts expose the SimpleIME.result binding; View/1 hosts
-    // register the named simpleIMEResult listener. Either carries
+    // The host exposes the SimpleIME.result binding; the named
+    // simpleIMEResult listener is kept as a fallback. Either carries
     // "<id>:<status>" words only — typed text never crosses back.
     function report(id, status) {
         var message = id + ':' + status;
@@ -151,7 +151,7 @@ inline constexpr char BridgeScript[] = R"IMEJS((function(){
     // --- the composition/candidate panel -----------------------------------
     // Default dark styling, mirrored shape-for-shape on the M3 dark palette;
     // keeps the panel readable until the host pushes the live theme().
-    var themeCss = '.simpleime-panel{position:fixed;z-index:2147483647;box-sizing:border-box;width:max-content;background:rgba(28,28,32,.96);color:#eee;user-select:none;pointer-events:auto;font-family:"Microsoft YaHei","Segoe UI",sans-serif;font-size:14px;border-radius:8px;overflow:hidden}.simpleime-comp{padding:4px 12px;line-height:20px;white-space:pre-wrap}.simpleime-caret{display:inline-block;vertical-align:text-bottom;width:1px;height:16px;background:#7aa7ff;margin-left:1px;animation:simpleime-blink 1.2s step-end infinite}@keyframes simpleime-blink{0%,66%{opacity:1}67%,100%{opacity:0}}.simpleime-divider{height:1px;background:rgba(255,255,255,.24);margin:0 12px}.simpleime-chips{display:flex;flex-wrap:nowrap;gap:10px;padding:8px 12px}.simpleime-chip{box-sizing:border-box;display:inline-flex;align-items:center;height:28px;padding:0 8px;border-radius:8px;color:#eee;cursor:pointer;white-space:nowrap;background:transparent}.simpleime-chip .simpleime-num{color:rgba(255,255,255,.62)}.simpleime-chip:hover{background:rgba(255,255,255,.10)}.simpleime-chip.simpleime-sel{background:#4a6fa5;color:#fff}.simpleime-chip.simpleime-sel .simpleime-num{color:#fff}.simpleime-vert{min-width:160px}.simpleime-vert .simpleime-chips{flex-direction:column;gap:2px;padding:8px 4px;align-items:stretch}.simpleime-vert .simpleime-chip{width:100%;height:44px;display:block;line-height:44px;padding:0 12px;border-radius:4px;color:#eee;text-align:left}.simpleime-vert .simpleime-chip.simpleime-sel{background:#4a6fa5;color:#fff;border-radius:8px}';
+    var themeCss = '.simpleime-panel{position:fixed;z-index:2147483647;box-sizing:border-box;width:max-content;background:rgba(28,28,32,.96);color:#eee;user-select:none;pointer-events:auto;font-family:"Microsoft YaHei","Segoe UI",sans-serif;font-size:14px;border-radius:8px;overflow:hidden}.simpleime-comp{padding:4px 12px;line-height:20px;white-space:pre-wrap}.simpleime-caret{display:inline-block;vertical-align:text-bottom;width:1px;height:16px;background:#7aa7ff;margin-left:1px;animation:simpleime-blink 1.2s step-end infinite}@keyframes simpleime-blink{0%,66%{opacity:1}67%,100%{opacity:0}}.simpleime-divider{height:1px;background:rgba(255,255,255,.24);margin:0 12px}.simpleime-chips{display:flex;flex-wrap:nowrap;gap:10px;padding:8px 12px}.simpleime-chip{box-sizing:border-box;display:inline-flex;align-items:center;height:28px;padding:0 8px;border-radius:8px;color:#eee;cursor:pointer;white-space:nowrap;background:transparent}.simpleime-chip .simpleime-num{color:rgba(255,255,255,.62)}.simpleime-chip:hover{background:rgba(255,255,255,.10)}.simpleime-chip.simpleime-sel{background:#4a6fa5;color:#fff}.simpleime-chip.simpleime-sel .simpleime-num{color:#fff}.simpleime-vert{min-width:160px}.simpleime-vert .simpleime-chips{flex-direction:column;gap:2px;padding:8px 4px;align-items:stretch}.simpleime-vert .simpleime-chip{width:100%;height:44px;display:block;line-height:44px;padding:0 12px;border-radius:4px;color:#eee;text-align:left}.simpleime-vert .simpleime-chip.simpleime-sel{background:#4a6fa5;color:#fff;border-radius:8px}.simpleime-pager{display:flex;align-items:center;justify-content:flex-end;gap:14px;padding:0 12px 8px;color:rgba(255,255,255,.62);font-size:12px}.simpleime-page-btn{cursor:pointer;padding:0 6px;border-radius:6px;user-select:none}.simpleime-page-btn:hover{background:rgba(255,255,255,.10)}';
 
     var panel = null;
 
@@ -175,7 +175,7 @@ inline constexpr char BridgeScript[] = R"IMEJS((function(){
         if (st.textContent !== themeCss) st.textContent = themeCss;
     }
 
-    function showPanel(comp, cands, sel, vert) {
+    function showPanel(comp, cands, sel, vert, pager) {
         var field = editableField();
         if (!session || !field || field.element !== session.element ||
             !session.doc.documentElement.contains(session.element)) {
@@ -204,22 +204,36 @@ inline constexpr char BridgeScript[] = R"IMEJS((function(){
             var row = make(doc, 'div', 'simpleime-chips');
             cands.forEach(function (c, i) {
                 var chip = make(doc, 'span', 'simpleime-chip' + (i === sel ? ' simpleime-sel' : ''));
-                // Horizontal rows split the data layer's baked-in "{n}. {word}"
-                // prefix so the digit renders dim with a small gap before the
-                // word — the same Win11-style look as the ImGui candidate
-                // window. Vertical rows keep the full label, like the ImGui
-                // menu-item list.
-                var m = (!vert && /^(\d+)\. (.*)$/.exec(c)) || null;
-                if (m) {
-                    chip.appendChild(make(doc, 'span', 'simpleime-num', m[1]));
-                    chip.appendChild(make(doc, 'span', 'simpleime-word', m[2]));
+                // The host sends the label already split (Ime::CandidateLabels):
+                // n is the digit, w the word. Horizontal rows paint the digit dim
+                // with a small gap, the same Win11 look as the ImGui window;
+                // vertical rows keep the full text, like the ImGui list.
+                var n = c && c.n ? String(c.n) : '';
+                var w = c && c.w != null ? String(c.w) : '';
+                if (!vert && n) {
+                    chip.appendChild(make(doc, 'span', 'simpleime-num', n));
+                    chip.appendChild(make(doc, 'span', 'simpleime-word', w));
                 } else {
-                    chip.textContent = c;
+                    chip.textContent = n ? n + '. ' + w : w;
                 }
                 chip.addEventListener('click', function () { report(session.id, 'pick:' + i); });
                 row.appendChild(chip);
             });
             panel.appendChild(row);
+        }
+        if (pager && pager.c > 1) {
+            // The page control the panel never had: without it a UIPlatform session
+            // could not turn candidate pages at all.
+            var bar = make(doc, 'div', 'simpleime-pager');
+            var prev = make(doc, 'span', 'simpleime-page-btn', '\u2039');
+            var label = make(doc, 'span', null, (pager.i + 1) + '/' + pager.c);
+            var next = make(doc, 'span', 'simpleime-page-btn', '\u203A');
+            prev.addEventListener('click', function () { report(session.id, 'page:-1'); });
+            next.addEventListener('click', function () { report(session.id, 'page:1'); });
+            bar.appendChild(prev);
+            bar.appendChild(label);
+            bar.appendChild(next);
+            panel.appendChild(bar);
         }
         panel.style.display = 'block';
         var r = session.element.getBoundingClientRect();
@@ -232,7 +246,7 @@ inline constexpr char BridgeScript[] = R"IMEJS((function(){
         panel.style.top = y + 'px';
     }
 
-    // --- public entry points (see the block comment in MeridianBridge.cpp) --
+    // --- public entry points (see the block comment in UIPlatformBridge.cpp) --
     var session = null, leak = null, leakTracking = false;
 
     window.__simpleIME = {
@@ -288,7 +302,7 @@ inline constexpr char BridgeScript[] = R"IMEJS((function(){
                 if (session) applyTheme(session.doc);
             } catch (_) {}
         },
-        ui: function (comp, cands, sel, vert) {
+        ui: function (comp, cands, sel, vert, pager) {
             try {
                 if (session) {
                     var f = editableField();
@@ -302,10 +316,10 @@ inline constexpr char BridgeScript[] = R"IMEJS((function(){
                     hidePanel();
                     return;
                 }
-                showPanel(comp, cands, sel, vert);
+                showPanel(comp, cands, sel, vert, pager);
             } catch (_) { hidePanel(); }
         }
     };
 })()
 )IMEJS";
-} // namespace Hooks::MeridianBridge
+} // namespace Hooks::UIPlatformBridge
