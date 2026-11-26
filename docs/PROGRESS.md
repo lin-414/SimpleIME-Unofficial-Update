@@ -2727,3 +2727,19 @@ remember the previous input mode」，并说明之前的 Alt + ` 其实是自定
   字节 md5 `2fccfcf330cd775baa9a8989631de664`）。**不含 T2 删除**——发出去的二进制必须等于
   被实测过的那一份。实机覆盖：控制台 / SKSEMF ImGui 字段 / Modex ImGui 字段 × 中文全部通过；
   用户另确认英文直通与方向键/回车/退格无问题。唯一未实机的后端是 Imm32（`enable_tsf = false`）。
+- **T2 清理（2026-11-26，3.4.3-beta）**：删掉 T1 之后恒为 0/恒无作用的路径——
+  `SendUiString` 的 `eraseLetters`、`PendingCommit` 的 `eraseLetters`/`seq`/`awaitingCommitEcho`、
+  drain 里的退格投递段与 `eraseFitsThisFrame`、`ImeWnd` 的组字长度退格计算与
+  `kMaxLeakedLetterErase`、`g_lastCommitSeq`/`g_nextCommitSeq`/`NoteCommitKeyEcho`、
+  `g_imeAwareHost` 与 `SimpleIME.ImeAware` 的读取、以及只剩 `tailor.dll` 一条的
+  `kForcedHostChannels`/`ForcedChannelOf`/`ForcedHostChannel`。
+  **特意保留** `SkseMenuFrameworkBridge::NeutralizeRawAscii` 的 ASCII 中和：它是注入侧
+  `ShouldInjectCodepoint(…, RawAsciiEchoSuppressed())` 的另一半，且覆盖全局中和拿不到的
+  `TRANSITION_GRACE_MS`（会话刚建立、IME 尚未启用的 250 ms）——删了会把"补进字段的字符集"
+  与"被中和的字符集"拆成两套条件，T2 这条清单由此改判为"不可删"。
+  离线 `SimpleIMETest` 全绿、Release + cpack EXIT 0；实机四项复测通过（20:42–20:46 日志：
+  控制台 `0x1 → 0x401` 切换 + 两次组字、ImGui 字段组字，无异常）。
+- **定版（2026-11-26 20:49）**：T2 清理并入正式包，**版本号维持 3.4.0-beta**；中间包
+  3.4.1/3.4.2/3.4.3 与旧的 superseded 包已从 `dist/` 删除。重出的包 1,484,706 字节，
+  DLL 4,408,320 字节 md5 `0bcff8179fc4cb75070b05f3fb59c269`。Imm32 后端按用户决定
+  移出验收范围（只用 TSF），T14 至此收口。

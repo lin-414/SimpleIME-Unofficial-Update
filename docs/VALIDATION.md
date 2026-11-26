@@ -637,13 +637,15 @@ ShouldInferFromComposition(PRIMARYLANGID)`：中文 TIP 一被声明就绕过语
 
 **产物**
 
-- `dist/SimpleIME-3.4.0-beta-Release.7z`（1486706 字节；旧的同名包改名为
-  `…-superseded-20261126.7z` 保留）。
-- 包内 `SKSE/Plugins/SimpleIME.dll`：Release，**4,411,904 字节**，
-  md5 `2fccfcf330cd775baa9a8989631de664`，sha256 前缀 `b8e56d81c9cd3039`，
+- `dist/SimpleIME-3.4.0-beta-Release.7z`（**1484706 字节**，2026-11-26 20:49 重出；
+  中间包 3.4.1/3.4.2/3.4.3 与旧的 superseded 包已删除）。
+- 包内 `SKSE/Plugins/SimpleIME.dll`：Release，**4,408,320 字节**，
+  md5 `0bcff8179fc4cb75070b05f3fb59c269`，sha256 前缀 `c67df4f7518452f0`，
   版本资源 `FileVersion/ProductVersion = 3.4.0-beta`；与构建产物字节与 md5 一致。
 - 顶层目录 `SimpleIME-3.4.0-beta-Release/`：LICENSE、README.md、SKSE、
   interface/SimpleIME、third_party。
+
+本包**已含 T2 清理**（退格补偿与提交回显记账已删除，见下方「T2 清理」一节）。
 
 **实机覆盖（截至本包）**
 
@@ -653,3 +655,23 @@ ShouldInferFromComposition(PRIMARYLANGID)`：中文 TIP 一被声明就绕过语
 - ✅ Modex ImGui 字段 × 中文：20:27:41–20:28:10 四次组字，无异常、无 `0x0` 污染。
 - ✅ 英文直通与方向键/回车/退格：用户实测确认。
 - ⬜ Imm32 后端：唯一未经实机的后端。
+## T2 清理（原记作 3.4.3-beta，已并入 3.4.0-beta）
+
+> 3.4.0-beta 之后把 T1 变成死代码的退格补偿与提交回显记账整段删掉。行为不应改变。
+
+**产物**：`dist/SimpleIME-3.4.3-beta-Release.7z`（1486263 字节）；包内 DLL 4,408,320 字节，
+md5 `f6c64085aaf9b8832e275f15d609770e`，版本资源 `3.4.3-beta`，与构建产物一致。
+
+**删掉的**：`SendUiString` 的 `eraseLetters`、`PendingCommit::eraseLetters` 与 drain 的退格投递段、
+`ImeWnd` 的组字长度退格计算与 `kMaxLeakedLetterErase`、`PendingCommit::seq`/
+`awaitingCommitEcho` + `g_lastCommitSeq`/`g_nextCommitSeq` + `NoteCommitKeyEcho`、
+`g_imeAwareHost` 与 `SimpleIME.ImeAware` 的读取、`kForcedHostChannels`/`ForcedChannelOf`。
+
+**特意没删**：`SkseMenuFrameworkBridge::NeutralizeRawAscii` 的 ASCII 中和——它是注入侧
+`ShouldInjectCodepoint(…, RawAsciiEchoSuppressed())` 的另一半，并覆盖全局中和拿不到的
+`TRANSITION_GRACE_MS` 会话建立窗口。T2 清单里这条结论改为"不可删"。
+
+**离线**：`SimpleIMETest` 100/182 全绿；Release + cpack EXIT 0。
+
+**实机待验（应和 3.4.0-beta 完全一致）**：控制台中文组字与上屏、ImGui 字段英文单字母只出现一次、
+方向键/回车/退格、模式记忆。

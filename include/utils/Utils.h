@@ -45,21 +45,12 @@ inline void HideMenu(const RE::BSFixedString &a_menuName)
 }
 
 /// 把上屏文字投递给当前的文本目标。
-/// @param eraseLetters 已废弃：组字期的引擎回声现在在分发钩子里被中和（见
-///        CharEchoRegistry），拼音不会进入宿主字面，退格补偿反而会删掉玩家真正写下
-///        的字。参数保留只为调用点不必全部改动，实际恒按 0 处理。
-void SendUiString(std::wstring_view wstringView, std::size_t eraseLetters = 0);
+void SendUiString(std::wstring_view wstringView);
 
 /// 当前文本目标是否为"直读引擎输入队列"的外部 ImGui 宿主（EngineEvents 通道）。只用于
 /// 选择投递通道（引擎队列 vs GFx 字符事件）——不再用于跳过直通转发：引擎为同一物理键
 /// 自己生成的 CharEvent 现已由分发钩子中和，直通转发是所有宿主唯一的字母来源。
 [[nodiscard]] auto ExternalImGuiHostReadsEngineQueue() -> bool;
-
-/// IME 线程调用：提交回调之后本线程上的第一个 WM_CHAR 就是那个提交按键自己的回显，
-/// 把它记下来（见 Utils.cpp 的实现注释）。提交键（空格、数字选词）同样会被引擎读成一个
-/// CharEvent 漏进宿主字面，而它不在组字串里——退格补偿不算上它，字段里就会剩一个字符
-/// （实测 2026-10-12：打 "mei" 按空格提交"没"，字段变成 "m没"）。
-void NoteCommitKeyEcho(std::uint32_t charCode);
 
 /// 游戏线程每帧调用：判定当前文本目标是否为"无 Scaleform 字段"的界面。
 void PollExternalImGuiSurface();

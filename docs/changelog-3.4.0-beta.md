@@ -64,6 +64,22 @@
 - 新增 `docs/INTEGRATION.md`（模组接入指南）与 `docs/SUPPORT-MATRIX.md`（支持矩阵）。
   两份文档的常量均与代码逐一核对过。
 
+
+## T1 之后的清理（T2）
+
+退格补偿与提交回显记账在 T1 之后恒为 0 / 恒无作用，已整段删除：`SendUiString` 的
+`eraseLetters`、`PendingCommit::eraseLetters`/`seq`/`awaitingCommitEcho`、drain 里的退格投递段
+与 `eraseFitsThisFrame`、`ImeWnd` 的组字长度退格计算与 `kMaxLeakedLetterErase`、
+`g_lastCommitSeq`/`g_nextCommitSeq`/`NoteCommitKeyEcho`、`g_imeAwareHost` 与对
+`SimpleIME.ImeAware` 的读取、只剩 `tailor.dll` 一条的 `kForcedHostChannels`/`ForcedChannelOf`。
+
+**特意保留** `SkseMenuFrameworkBridge::NeutralizeRawAscii` 的 ASCII 中和：它是注入侧
+`ShouldInjectCodepoint(…, RawAsciiEchoSuppressed())` 的另一半（"补进字段的字符集"必须等于
+"被中和的字符集"），并覆盖全局中和拿不到的 `TRANSITION_GRACE_MS`（会话刚建立、IME 尚未启用）。
+
+删除后的 3.4.0-beta 包已实机复测：控制台中文组字上屏、ImGui 字段英文单字母只出现一次、
+方向键/回车/退格、模式记忆，行为与删除前一致。
+
 ## 离线验证
 
 - 主 DLL：Release 配置构建通过（版本资源 3.4.0-beta）。

@@ -57,23 +57,10 @@ using ScaleformMessageCreator = RE::BSTDerivedCreator<RE::BSUIScaleformData, RE:
 struct PendingCommit
 {
     std::wstring text;
-    /// Published pinned to 0 since T1: the pinyin an EngineEvents host used to read
-    /// into its literal is now neutralized before any sink sees it
-    /// (CharEchoRegistry), so a backspace here can only delete real text.
-    std::size_t  eraseLetters{};
-    std::uint64_t seq{};         ///< 入队序号，用来把提交按键回显绑到它所属的那一条上
-    /// 还在等这条提交自己的"提交按键回显"（见 NoteCommitKeyEcho）。回显只认领一次；
-    /// 用序号也找不到这条时（已经投完了）就作废——宁可少抹一个字符，不能多抹。
-    bool awaitingCommitEcho = true;
 };
 
 std::mutex             g_commitMutex;
 std::deque<PendingCommit> g_commitQueue;
-
-/// 最近一条入队提交的序号；0 表示还没提交过。IME 线程写（SendUiString）、同一线程的
-/// 提交按键回显读——回显是提交回调之后本线程的第一个 WM_CHAR，所以它一定属于这条。
-std::atomic<std::uint64_t> g_lastCommitSeq{0};
-std::uint64_t              g_nextCommitSeq = 1; ///< 只在 g_commitMutex 内自增
 
 /// 游戏线程写、IME 线程读：当前持有文本输入的是不是"没有 Scaleform 字段"的界面。
 std::atomic_bool g_externalImGuiSurface{false};
@@ -83,8 +70,7 @@ std::atomic_bool g_externalImGuiSurface{false};
 // 字母"；我们便不再退格补偿（那会删掉玩家真正的文字）。Composing 属性带最后一次
 // 刷新的 tick，界面方按新鲜度判定——我们崩了它也会自动恢复收字母。
 constexpr const wchar_t *COMPOSING_PROPERTY = L"SimpleIME.Composing";
-constexpr const wchar_t *IME_AWARE_PROPERTY = L"SimpleIME.ImeAware";
-std::atomic_bool         g_imeAwareHost{false};
+
 
 auto PropertyAtom(const wchar_t *name) -> ATOM
 {
@@ -130,11 +116,9 @@ auto ExternalImGuiHostReadsEngineQueue() -> bool
            CurrentImGuiHostChannel() == ImGuiHostChannel::EngineEvents;
 }
 
-void SendUiString(std::wstring_view wstringView, std::size_t eraseLetters)
+void SendUiString(std::wstring_view wstringView)
 {
-    // 空提交也要走一遍：Esc 取消组字时提交串是空的，但拼音字母已经被引擎读进宿主的
-    // 字面了——不退格它们就永远留在输入框里（实测 2026-10-12：取消后字段里留着 "mei"）。
-    if (wstringView.empty() && eraseLetters == 0) return;
+    if (wstringView.empty()) return;
 
     // While our own ToolWindow (the settings overlay) is showing, it is the
     // text target: the bridge routes below would steal its keystrokes into an
@@ -196,31 +180,16 @@ void SendUiString(std::wstring_view wstringView, std::size_t eraseLetters)
         // them at the source).
         if (ExternalImGuiHostReadsEngineQueue())
         {
-            const std::wstring text(wstringView);
-            // 界面自己丢弃了组字期的原始字母，就绝不能再去退格——那会删掉玩家
-            // 真正写下的文字。同理，提交键回显也不能算进它的退格数（那条提交压根
-            // 不需要退格），否则同样删到玩家的字。
-            const bool hostDropsPreedit = g_imeAwareHost.load(std::memory_order_acquire);
-            // No erase compensation is needed any more. The dispatch hook now
+            // No erase compensation is needed any more. The dispatch hook
             // neutralizes the engine's own echoes of the composition keys while
             // the IME owns the keyboard (see CharEchoRegistry), so the pinyin
-            // never reaches the host's literal in the first place. Erasing here
-            // would delete text the player actually typed — the exact failure the
-            // erase bookkeeping was written to avoid.
-            (void)eraseLetters;
-            const std::size_t erase = 0;
+            // never reaches the host's literal in the first place.
+            const std::size_t units = wstringView.size();
             {
                 const std::lock_guard lock(g_commitMutex);
-                PendingCommit item{text, erase, g_nextCommitSeq++};
-                item.awaitingCommitEcho = !hostDropsPreedit;
-                g_commitQueue.push_back(std::move(item));
-                g_lastCommitSeq.store(g_commitQueue.back().seq, std::memory_order_release);
+                g_commitQueue.push_back(PendingCommit{std::wstring(wstringView)});
             }
-            logger::info(
-                "Queued {} committed unit(s) and {} backspace(s) for an ImGui-family surface",
-                text.size(),
-                erase
-            );
+            logger::info("Queued {} committed unit(s) for an ImGui-family surface", units);
             return;
         }
     }
@@ -366,37 +335,10 @@ auto CollectHostMenus(RE::IMenu **out) -> std::size_t
     return count;
 }
 
-//! 探测问不出来的那一档。能问出的是"这个菜单收不收 Scaleform 字符事件"（看返回值），
-//! 问不出的是"收了之后有没有转进它自己的 ImGui"。Tailor 的 `TailorMenu::ProcessMessage`
-//! 见 kScaleformEvent 直接 `return kHandled`，且从头到尾不读事件载荷（它的原始输入另有
-//! 一路：引擎 InputEvent，见其 `InputDispatchHook`），只按返回值判就会把这种"吞而不读"
-//! 误判成 gfx 通道。此类宿主按模块名强制指派——新增一个模组最多补一行。
-struct ForcedHostChannel
-{
-    const char      *moduleLeaf; ///< 小写的模块文件名
-    ImGuiHostChannel channel;
-};
-
-constexpr ForcedHostChannel kForcedHostChannels[] = {
-    { "tailor.dll", ImGuiHostChannel::EngineEvents },
-};
-
 auto Lower(std::string text) -> std::string
 {
     std::transform(text.begin(), text.end(), text.begin(), [](const unsigned char c) { return static_cast<char>(::tolower(c)); });
     return text;
-}
-
-auto ForcedChannelOf(const std::string &moduleLeaf) -> std::optional<ImGuiHostChannel>
-{
-    for (const auto &entry : kForcedHostChannels)
-    {
-        if (moduleLeaf == entry.moduleLeaf)
-        {
-            return entry.channel;
-        }
-    }
-    return std::nullopt;
 }
 
 //! 用"模组自己的 ImGui 界面"持有文本输入计数、且**菜单栈上没有任何菜单代表它**的宿主。
@@ -612,20 +554,9 @@ auto ProbeHostMenus(RE::IMenu **menus, std::size_t count) -> ProbeOutcome
             continue;
         }
         // This menu is where the engine's own walk would stop, so it owns the
-        // commit — but "took the event" is not "put the characters into its
-        // ImGui". Check the declaration for exactly this menu (not the topmost
-        // one: another mod's menu can sit above the text owner, and it passed).
+        // commit. Which channel it consumes is still asked of the surface: "took
+        // the event" is not "put the characters into its ImGui".
         const auto leaf = Lower(ModuleLeafName(ModuleOf(ProcessMessageHandler(menus[i]))));
-        if (const auto forced = ForcedChannelOf(leaf))
-        {
-            logger::info(
-                "ImGui host {} has a declared delivery channel -> {}",
-                leaf,
-                *forced == ImGuiHostChannel::Scaleform ? "Scaleform" : "engine input queue");
-            outcome.channel       = *forced;
-            outcome.handlerModule = leaf;
-            break;
-        }
         outcome.channel       = ImGuiHostChannel::Scaleform;
         outcome.handlerModule = leaf;
         break;
@@ -883,11 +814,6 @@ void PublishCompositionState()
         return;
     }
 
-    // 每帧读：界面方的声明发生在它自己的 ImGui 初始化时，节流会让"打开界面后第一
-    // 次提交"错过它，那一次退格就会删掉玩家真正的文字。同进程 GetProp 只是一次
-    // 窗口属性表查找，代价可以忽略。
-    g_imeAwareHost.store(GetPropW(hwnd, PropertyName(IME_AWARE_PROPERTY)) != nullptr, std::memory_order_release);
-
     // Only an active composition counts: IN_CAND_CHOOSING alone means the
     // composition is over and just the candidate UI element is still cached
     // (Google 日本語入力 keeps one for the whole session), and treating that as
@@ -927,34 +853,9 @@ void DrainPendingCommittedText()
         return;
     }
 
-    // 退格与文字能同帧就同帧：ImGui 在一次 NewFrame 里按顺序吃掉整批事件，同帧到达
-    // 意味着宿主界面渲染出来直接是最终文字，玩家看不到"逐字删除"。
-    // 但绝不能边删边投——剩下的退格会把刚投进去的中文吃掉。分帧是引擎环容量的硬
-    // 限制：buttonEvents 每帧 10 条（一次退格占按下+抬起），charEvents 每帧 5 条。
-    const bool eraseFitsThisFrame = item.eraseLetters <= 5;
-    if (item.eraseLetters > 0)
-    {
-        const std::size_t erased = std::min<std::size_t>(item.eraseLetters, 5);
-        const auto        scan   = static_cast<std::uint32_t>(MapVirtualKeyW(VK_BACK, MAPVK_VK_TO_VSC));
-        for (std::size_t i = 0; i < erased; ++i)
-        {
-            // value>0 且 held==0 才是"按下"，value==0 且 held>0 才是"抬起"。
-            if (auto *down = RE::ButtonEvent::Create(RE::INPUT_DEVICE::kKeyboard, RE::BSFixedString{}, scan, 1.0F, 0.0F))
-            {
-                queue->PushOntoInputQueue(down);
-            }
-            if (auto *up = RE::ButtonEvent::Create(RE::INPUT_DEVICE::kKeyboard, RE::BSFixedString{}, scan, 0.0F, 1.0F))
-            {
-                queue->PushOntoInputQueue(up);
-            }
-        }
-        item.eraseLetters -= erased;
-        logger::info("Erased {} leaked preedit letter(s) ahead of the commit", erased);
-    }
-
+    // 分帧是引擎环容量的硬限制：charEvents 每帧 5 条，超槽的条目会被静默丢弃。
     std::size_t consumed = 0;
     std::size_t pushed   = 0;
-    if (eraseFitsThisFrame)
     {
         // 代理对重组（同上）：成对字符算一个事件、两个码元，批界永远不落在
         // 一对中间——一对从 consumed==4 起步会把 consumed 顶到 6，但投出的
@@ -992,58 +893,14 @@ void DrainPendingCommittedText()
             ++pushed;
         }
     }
-    logger::info(
-        "Delivered {} committed unit(s) as engine CharEvents ({} of {} consumed, {} erase left)",
-        pushed,
-        consumed,
-        item.text.size(),
-        item.eraseLetters
-    );
+    logger::info("Delivered {} committed unit(s) as engine CharEvents ({} of {} consumed)", pushed, consumed, item.text.size());
 
-    if (item.eraseLetters > 0 || consumed < item.text.size())
+    if (consumed < item.text.size())
     {
         item.text.erase(0, consumed);
         const std::lock_guard lock(g_commitMutex);
         g_commitQueue.push_front(item);
     }
-}
-
-/// 提交键（空格、数字选词、回车）本身也漏进宿主的字面：引擎从物理键盘读出的 CharEvent
-/// 里有它，而它不在组字串里，所以组字长度算不到它——不补这一个退格，字段里就剩一个字符
-/// （实测 2026-10-12：打 "mei" 按空格提交"没"，字段变成 "m没"：4 个字符减 3 个退格）。
-/// 只算宿主真会插进字面的字符：控制字符（回车 0x0D、退格 0x08、Tab、Esc 0x1B）ImGui 的
-/// InputText 不收，补了退格反而会删掉玩家自己的字——我们自己的 WM_CHAR 分支对这几个字符
-/// 同样不转发给 Skyrim（见 ImeWnd::HandleCharMessage 的 ignoredKeys）。
-void NoteCommitKeyEcho(const std::uint32_t charCode)
-{
-    const std::uint64_t seq = g_lastCommitSeq.load(std::memory_order_acquire);
-    if (seq == 0)
-    {
-        return;
-    }
-    const std::lock_guard lock(g_commitMutex);
-    for (auto &item : g_commitQueue)
-    {
-        if (item.seq != seq)
-        {
-            continue;
-        }
-        if (item.awaitingCommitEcho)
-        {
-            item.awaitingCommitEcho = false;
-            // T1: nothing is left in the host literal to erase. The engine's own
-            // echo is neutralized at the dispatch hook (CharEchoRegistry) and the
-            // WM_CHAR side of the same keystroke is dropped by ImeWnd's
-            // commit-echo window. Accumulating into eraseLetters here would make
-            // DrainPendingCommittedText send a backspace that deletes a character
-            // the player actually typed — the failure this bookkeeping originally
-            // existed to avoid.
-            logger::debug("Commit keystroke echo {:#x} observed; erase pass pinned to 0", charCode);
-        }
-        return;
-    }
-    // 这条提交已经投完了（或被判成不需要退格）：这次回显作废。少抹一个字符不会删到
-    // 玩家的字，多抹会。
 }
 
 } // namespace Ime::Skyrim

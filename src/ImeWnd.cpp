@@ -49,10 +49,6 @@ namespace
 /// message after its own echo already passed the still-armed composing gate.
 constexpr auto COMMIT_ECHO_DROP_WINDOW_MS = 100U;
 
-/// 提交前最多退格多少个字符。正常拼音串远到不了这个数，它只是防止计数跑飞时
-/// 把玩家已经写在字面里的内容整行删掉。
-constexpr std::size_t kMaxLeakedLetterErase = 32;
-
 /// A bare Shift tap (keydown→keyup with no other key in between) within this
 /// window counts as the IME's 中/英 toggle hotkey press. WeChat IME publishes
 /// its mode through no TSF compartment at all (all six watchpoints stay
@@ -182,18 +178,11 @@ void ImeWnd::InitializeTextService()
     // branch drops the echo as the first WM_CHAR inside the window.
     s_commitEchoSink = this;
     m_textService->RegisterCallback([](std::wstring_view compositionString) static -> void {
-        std::size_t eraseLetters = 0;
         if (s_commitEchoSink != nullptr)
         {
             s_commitEchoSink->m_lastCommitTickMs = GetTickCount64();
-            if (s_commitEchoSink->m_textService != nullptr)
-            {
-                // 组字串有多长，引擎就往字面里塞了多少个原始字母（它自己读键盘，我们
-                // 无从拦截），提交前按这个数退格。
-                eraseLetters = std::min(s_commitEchoSink->m_textService->GetComposingLength(), kMaxLeakedLetterErase);
-            }
         }
-        Skyrim::SendUiString(compositionString, eraseLetters);
+        Skyrim::SendUiString(compositionString);
     });
 }
 
@@ -1028,9 +1017,6 @@ auto ImeWnd::HandleCharMessage(WPARAM wParam, LPARAM /*lParam*/) -> LRESULT
         {
             m_lastCommitTickMs = 0;
             logger::debug("ImeWnd WM_CHAR {:#x} dropped (commit keystroke echo)", wParam);
-            // 这个字符同样被引擎从物理键盘读成了一个 CharEvent，已经落进原生 ImGui 宿主的
-            // 字面里了——把它算进那条提交的退格补偿（组字长度里没有它）。
-            Skyrim::NoteCommitKeyEcho(static_cast<std::uint32_t>(wParam));
             return 0;
         }
         m_lastCommitTickMs = 0; // window expired: nothing left to suppress
