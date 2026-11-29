@@ -353,6 +353,8 @@ auto ConvertConfigurationToSettings(const Configuration &config) -> Settings
 
     // Input
     settings.input.enableUnicodePaste       = config.input.enableUnicodePaste;
+    settings.input.consoleHistory           = config.input.consoleHistory;
+    settings.input.consoleHistoryLimit      = config.input.consoleHistoryLimit;
     settings.input.keepImeOpen              = config.input.keepImeOpen;
     settings.input.uiPlatformSupport          = config.input.uiPlatformSupport;
     settings.input.prismaAvoidance          = config.input.prismaAvoidance;
@@ -435,6 +437,8 @@ auto ConvertSettingsToConfiguration(const Settings &settings) -> Configuration
 
     // Input
     configuration.input.enableUnicodePaste       = settings.input.enableUnicodePaste;
+    configuration.input.consoleHistory           = settings.input.consoleHistory;
+    configuration.input.consoleHistoryLimit      = settings.input.consoleHistoryLimit;
     configuration.input.keepImeOpen              = settings.input.keepImeOpen;
     configuration.input.uiPlatformSupport          = settings.input.uiPlatformSupport;
     configuration.input.prismaAvoidance          = settings.input.prismaAvoidance;

@@ -3,6 +3,7 @@
 #include "configs/CustomMessage.h"
 #include "core/State.h"
 #include "hooks/InputSuppression.h"
+#include "hooks/ModexMenuGuard.h"
 #include "hooks/UIPlatformBridge.h"
 #include "hooks/PrismaBridge.h"
 #include "i18n/translator_manager.h"
@@ -753,8 +754,72 @@ void ImeWnd::ReclaimImeFocus(HWND hWnd)
     }
 }
 
+namespace
+{
+/// Windows 把 Ctrl+V 拆成两条消息：WM_KEYDOWN(VK_V) 和紧跟其后的 WM_CHAR 0x16(SYN)。
+/// 有的 TIP 只放其中一条过来（见 WndProc 的 ProcessImeMessage 前置分支），所以两处
+/// 都接；谁先到谁来粘，同一次按键的另一条只负责被吞掉，不然会粘两遍。
+constexpr auto PASTE_DEDUPE_WINDOW_MS = 150U;
+std::atomic<std::uint64_t> s_lastPasteTickMs{0};
+
+/// winuser.h 只为功能键/编辑键定义了 VK_* 宏，字母键一个都没有（本机 SDK 里
+/// VK_A..VK_Z 不存在），V 的虚拟键码就是大写 'V' 的 ASCII 值。
+constexpr WPARAM VK_V_KEY = 0x56;
+
+/// Ctrl+V 的唯一入口（IME 线程）。返回 true = 已处理，调用方必须吃掉这个按键。
+auto PasteCtrlV(const char *a_trigger) -> bool
+{
+    const std::uint64_t now  = GetTickCount64();
+    const std::uint64_t last = s_lastPasteTickMs.load(std::memory_order_relaxed);
+    if (last != 0 && now - last <= PASTE_DEDUPE_WINDOW_MS)
+    {
+        return true; // 同一次 Ctrl+V 的另一半消息：已经粘过
+    }
+    if (!Skyrim::PasteClipboardUnicode())
+    {
+        // 配置关掉了 Unicode 粘贴，或剪贴板里没有 CF_UNICODETEXT：放行这个按键，
+        // 与 ImeMenu 那条路的约定一致（"always pass paste event even we can't
+        // handle it"），让游戏自己的粘贴路径去处理。
+        logger::debug("Ctrl+V ({}) not pasted: no Unicode clipboard text (or the switch is off); falling through", a_trigger);
+        return false;
+    }
+    s_lastPasteTickMs.store(now, std::memory_order_relaxed);
+    logger::info("Ctrl+V ({}): pasted the clipboard as committed text", a_trigger);
+    return true;
+}
+} // namespace
+
 void ImeWnd::HandleKeyDown(UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
+    // ESC over a Modex ImGui text field must not reach the host: ImGui's
+    // InputText treats it as cancel, restores the pre-edit (usually empty)
+    // buffer and deactivates the field — the reported "ESC clears the text".
+    // Handle it on the IME side instead: cancel a live composition, otherwise
+    // leave SimpleIME's input mode. The Modex guard blocks the GFx Escape key
+    // event (so ImGui cannot revert the buffer) but lets the Cancel user event
+    // through, so the field's text survives while Modex leaves its input state.
+    // The text-entry count is wider than the TSF session: after a commit
+    // TsfFocus may already be false while the ImGui field is still active, and
+    // that was the state where ESC stopped leaving the IME.
+    if (wParam == VK_ESCAPE && Hooks::ModexMenuGuard::IsTextEntryActive())
+    {
+        Hooks::ModexMenuGuard::NoteEscapePressed();
+        if (State::GetInstance().Has(State::IN_COMPOSING))
+        {
+            if (m_textService != nullptr)
+            {
+                m_textService->ForwardKeyToTip(static_cast<UINT>(wParam), lParam);
+            }
+            return;
+        }
+        // Do not move the Win32 focus or disable the IME here: Modex cannot
+        // see the physical Escape while the IME owns the focus, and a hidden
+        // IME over a still-active InputText is the English-only state that
+        // followed the previous fix. Ask the guard to deliver Modex's own
+        // Cancel path on the game thread; the field then really deactivates.
+        Hooks::ModexMenuGuard::RequestEscapeLeave();
+        return;
+    }
     // While the engine stream is muted (a composition owns the keyboard) the
     // game never sees these keys either. The TSF keyboard channel is disabled
     // by design (see Run() above), so the TIP's own editing keys — Left/Right
@@ -836,6 +901,19 @@ void ImeWnd::HandleKeyDown(UINT uMsg, WPARAM wParam, LPARAM lParam)
         }
         return;
     }
+    // Ctrl+V：IME 拥有键盘期间，这条通道是粘贴唯一还可能落地的地方。ImeMenu::IsPaste
+    // 只认 Scaleform 字符事件里的 'v'，而这里拿到的永远是 WM_CHAR 0x16（Windows 把
+    // Ctrl+字母翻译成控制字符），引擎自己那份 'v' CharEvent 又被分发钩子中和掉了——
+    // 于是控制台一条粘贴都收不到。按物理键先接住。
+    // 组字期间不接：那时候 Ctrl+V 归 TIP（取消/粘贴预编辑串），不是粘贴到控制台。
+    if (wParam == VK_V_KEY && (GetKeyState(VK_CONTROL) & 0x8000) != 0 &&
+        State::GetInstance().NotHas(State::IN_COMPOSING))
+    {
+        if (PasteCtrlV("VK_V keydown"))
+        {
+            return;
+        }
+    }
     if (wParam == VK_SHIFT)
     {
         m_shiftTapArmed      = true;
@@ -866,6 +944,10 @@ void ImeWnd::HandleKeyDown(UINT uMsg, WPARAM wParam, LPARAM lParam)
 
 void ImeWnd::HandleKeyUp(UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
+    if (wParam == VK_ESCAPE && Hooks::ModexMenuGuard::IsTextEntryActive())
+    {
+        Hooks::ModexMenuGuard::NoteEscapeReleased();
+    }
     if (wParam == VK_SHIFT && m_shiftTapArmed)
     {
         m_shiftTapArmed = false;
@@ -1004,6 +1086,19 @@ auto ImeWnd::HandleCharMessage(WPARAM wParam, LPARAM /*lParam*/) -> LRESULT
             state.Has(State::IN_COMPOSING),
             state.Has(State::IN_CAND_CHOOSING));
         return 0;
+    }
+
+    // Ctrl+V 到这里就是 0x16(SYN)：Windows 把 Ctrl+字母 翻成控制字符，所以
+    // ImeMenu::IsPaste 找的 'v' 在这条路上根本不存在——IME 一开（焦点在本窗口）
+    // 控制台就再也粘不了。0x16 没有别的产生者，认它没有歧义。
+    if (wcharCode == 0x16)
+    {
+        if (PasteCtrlV("WM_CHAR 0x16"))
+        {
+            return 0; // 粘贴完成：这条控制字符不再转给宿主
+        }
+        // 没有 Unicode 剪贴板文本：照旧转发，让游戏侧（带 sink 的 Console++ 构建、
+        // 或原生路径）还能看到这个按键。
     }
 
     // Commit-keystroke echo (see InitializeTextService): the echo is

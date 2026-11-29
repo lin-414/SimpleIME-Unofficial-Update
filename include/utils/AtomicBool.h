@@ -38,4 +38,34 @@ struct AtomicBool
     [[nodiscard]] bool load() const noexcept { return value.load(); }
 };
 
+//! Same idea for a small integer setting (console history limit): copyable, keeps
+//! Settings a plain aggregate, and a cross-thread read of the cell is well-defined.
+struct AtomicInt
+{
+    std::atomic_int value{0};
+
+    AtomicInt() = default;
+    AtomicInt(const AtomicInt &other) noexcept : value(other.value.load()) {}
+    AtomicInt &operator=(const AtomicInt &other) noexcept
+    {
+        if (this != &other)
+        {
+            value.store(other.value.load());
+        }
+        return *this;
+    }
+
+    AtomicInt(int desired) noexcept : value(desired) {}
+    AtomicInt &operator=(int desired) noexcept
+    {
+        value.store(desired);
+        return *this;
+    }
+
+    operator int() const noexcept { return value.load(); }
+
+    void store(int desired) noexcept { value.store(desired); }
+    [[nodiscard]] int  load() const noexcept { return value.load(); }
+};
+
 } // namespace Ime

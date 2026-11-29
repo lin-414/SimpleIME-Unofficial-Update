@@ -48,6 +48,13 @@ struct Configuration
     struct Input
     {
         bool        enableUnicodePaste;
+
+        /// Keep the console's command history across sessions: on open the entries
+        /// from SimpleIMEConsoleHistory.txt are pushed into the console's own
+        /// Commands array, on close that array is written back (last N entries).
+        bool        consoleHistory;
+        /// How many entries survive that round trip.
+        std::int32_t consoleHistoryLimit;
         bool        keepImeOpen;
         std::string posUpdatePolicy;
         /// IME input support for NirnLabUIPlatform (CEF) interfaces (e.g. SkipQuestNG).
@@ -154,7 +161,7 @@ constexpr auto GetDefaultConfiguration() -> Configuration
                                           .errorDisplayDuration  = 10,
                                           .verticalCandidateList = false,
                                           .autoToggleLanguageBar = true},
-        .input = {.enableUnicodePaste = true, .keepImeOpen = false, .posUpdatePolicy = "", .uiPlatformSupport = true, .prismaAvoidance = true, .skseMenuFrameworkSupport = true, .imguiSurfaceInput = true, .pauseGameWhileSettingsOpen = false, .suppressInputWhileTyping = true, .lastNativeConversion = true, .lastConversionMode = -1}
+        .input = {.enableUnicodePaste = true, .consoleHistory = true, .consoleHistoryLimit = 50, .keepImeOpen = false, .posUpdatePolicy = "", .uiPlatformSupport = true, .prismaAvoidance = true, .skseMenuFrameworkSupport = true, .imguiSurfaceInput = true, .pauseGameWhileSettingsOpen = false, .suppressInputWhileTyping = true, .lastNativeConversion = true, .lastConversionMode = -1}
     };
 }
 

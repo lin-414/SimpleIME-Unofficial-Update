@@ -45,7 +45,21 @@ inline void HideMenu(const RE::BSFixedString &a_menuName)
 }
 
 /// 把上屏文字投递给当前的文本目标。
-void SendUiString(std::wstring_view wstringView);
+/// @param a_stripReservedChars 过滤回显用的保留字符（反引号会开控制台、中点会被引擎当热键）。
+///        上屏/组字/直通按键都要开；**粘贴的剪贴板文本要关**——那是用户内容，不是回显。
+void SendUiString(std::wstring_view wstringView, bool a_stripReservedChars = true);
+
+/// 用剪贴板的 @c CF_UNICODETEXT 文本完成一次 Ctrl+V：先放掉 Scaleform 侧的 Ctrl 状态
+/// （控制台在 Ctrl 按住时忽略字符输入），再把文本当"上屏文字"按 SendUiString 的既有通道
+/// 投递（Scaleform 字段走 GFx 字符事件，ImGui/桥接宿主走各自的队列）。
+///
+/// 两个调用点共用一个实现：ImeMenu::OnCharEvent（IME 关闭、'v' 还能到 Scaleform 时）和
+/// ImeWnd 的 WM_CHAR 0x16（IME 开着、Win32 焦点在这个窗口、Ctrl+V 只剩控制字符时）。
+/// 跨线程安全：只往 UIMessageQueue 里投消息。
+///
+/// @return false = 配置里关了 Unicode 粘贴，或剪贴板没有 Unicode 文本；调用方必须放行
+///         这个按键（注释里的"always pass paste event even we can't handle it"）。
+[[nodiscard]] auto PasteClipboardUnicode() -> bool;
 
 /// 当前文本目标是否为"直读引擎输入队列"的外部 ImGui 宿主（EngineEvents 通道）。只用于
 /// 选择投递通道（引擎队列 vs GFx 字符事件）——不再用于跳过直通转发：引擎为同一物理键

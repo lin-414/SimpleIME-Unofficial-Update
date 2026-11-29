@@ -13,6 +13,7 @@
 #include "hooks/HdrOverlay.h"
 #include "hooks/InputDispatchHook.h"
 #include "hooks/InputSuppression.h"
+#include "hooks/ModexMenuGuard.h"
 #include "hooks/UIPlatformBridge.h"
 #include "hooks/NirnLabBridge.h"
 #include "hooks/PrismaBridge.h"
@@ -827,6 +828,9 @@ void ImeApp::InstallHooks()
     // needed by every self-drawn ImGui host, not just SKSE Menu Framework, so it
     // is installed here rather than from SkseMenuFrameworkBridge::Install.
     Hooks::InputDispatchHook::Install();
+    // Best-effort early install: Modex may already be on the menu stack when a
+    // save is loaded. ImeMenu::PostDisplay retries every frame until it exists.
+    Hooks::ModexMenuGuard::Refresh();
     // The present hook is the fallback frame driver for UIPlatform sessions
     // (see PresentHook) — safe to install once at startup next to the others.
     if (g_PresentHook == nullptr)
@@ -849,6 +853,7 @@ void ImeApp::UninstallHooks()
 {
     Hooks::Scaleform::Uninstall();
     Hooks::InputSuppression::Uninstall();
+    Hooks::ModexMenuGuard::Uninstall();
     // NOTE: the present hook is intentionally NOT uninstalled — the detour
     // cannot be safely removed during teardown (render thread), and the
     // trampoline holding Original() must stay alive for the engine's present

@@ -4,6 +4,7 @@
 
 #include "ui/ToolWindow.h"
 
+#include "console/ConsoleHistory.h"
 #include "hooks/HostRegistry.h"
 #include "hooks/InputDispatchHook.h"
 #include "hooks/SessionStatus.h"
@@ -864,6 +865,7 @@ void ToolWindow::DrawMenuInputStatus(Settings &settings)
                         settings.input.keepImeOpen = keepImeOpen;
                         ImeController::GetInstance()->MarkDirty();
                     }
+
                     Panels::EndSettingsRow(row);
                 }
             }
@@ -903,6 +905,29 @@ void ToolWindow::DrawMenuInputStatus(Settings &settings)
                 settings.input.suppressInputWhileTyping,
                 SupportingMeasure()
             );
+            Panels::RowDivider();
+            // Console command history (console/ConsoleHistory.cpp): ours, not
+            // Console++'s — separate file, separate switch.
+            (void)Panels::SettingsToggleRow(
+                "##ConsoleHistory",
+                Translate("Settings.Behaviour.ConsoleHistory"),
+                Translate("Settings.Behaviour.ConsoleHistoryToolTip"),
+                settings.input.consoleHistory,
+                SupportingMeasure()
+            );
+            Panels::RowDivider();
+            if (const auto row = Panels::BeginPlainSettingsRow({}, {}, 0.0F, Panels::TextLinkHeight()))
+            {
+                ImGui::SetCursorScreenPos({row.contentX, row.contentY});
+                if (Panels::TextLink(
+                        "##ClearConsoleHistory", Translate("Settings.Behaviour.ClearConsoleHistory"), M3Spec::ColorRole::onSurface
+                    ))
+                {
+                    Console::History::RequestClear();
+                }
+                ImGuiEx::M3::SetItemToolTip(Translate("Settings.Behaviour.ClearConsoleHistoryToolTip"));
+                Panels::EndSettingsRow(row);
+            }
         }
         Panels::EndSettingsCard();
     }

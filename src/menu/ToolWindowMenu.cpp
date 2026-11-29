@@ -4,6 +4,8 @@
 #include "menu/ToolWindowMenu.h"
 
 #include "ImeApp.h"
+#include "core/State.h"
+#include "hooks/ModexMenuGuard.h"
 #include "ime/ImeController.h"
 #include "log.h"
 #include "menu/MenuNames.h"
@@ -33,6 +35,18 @@ auto OnUserEvent(RE::BSUIMessageData *uiMessageData) -> RE::UI_MESSAGE_RESULTS
     auto &runtimeData = ImeApp::GetInstance().GetSettings().runtimeData;
     if (uiMessageData->fixedStr == userEvents->cancel)
     {
+        // The language bar sits on the menu stack whenever it is visible, so it
+        // receives the same Cancel user event as the focused host. While Modex
+        // owns a text field, ESC belongs to that field: handling it here closes
+        // the language bar/settings shell instead and starves Modex of the event
+        // that leaves its input state. Pass it through; the Modex guard already
+        // lets Cancel reach UIManager::PopWindow while blocking only the GFx
+        // Escape key event that would revert the InputText buffer.
+        if (Hooks::ModexMenuGuard::IsTextEntryActive())
+        {
+            logger::info("ToolWindowMenu passed Cancel through to the Modex text field");
+            return RE::UI_MESSAGE_RESULTS::kPassOn;
+        }
         runtimeData.requestCloseTopWindow = true;
         return RE::UI_MESSAGE_RESULTS::kHandled;
     }
@@ -64,7 +78,16 @@ auto ToolWindowMenu::ProcessMessage(RE::UIMessage &a_message) -> RE::UI_MESSAGE_
             break;
         }
         case RE::UI_MESSAGE_TYPE::kHide: {
-            ImeController::GetInstance()->SyncImeState(); // TODO: really need this?
+            // This menu is a consequence of the language bar, not its owner: it
+            // hides when ImeManager::EnableIme(false) hides the bar. Re-running
+            // the decision here saw the still-active Modex text-entry count and
+            // immediately re-enabled the IME, so the bar visibly flickered. When
+            // the manager already turned the IME off, leave its decision alone;
+            // the explicit leave latch in ModexMenuGuard covers the frame gap.
+            if (!Ime::Core::State::GetInstance().ImeDisabled())
+            {
+                ImeController::GetInstance()->SyncImeState();
+            }
             if (!ImeApp::GetInstance().SaveSettings())
             {
                 logger::error("ToolWindowMenu: settings were not saved on hide");

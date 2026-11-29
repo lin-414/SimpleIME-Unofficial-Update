@@ -12,7 +12,7 @@ endif ()
 
 project(
     SimpleIME
-    VERSION 3.4.0
+    VERSION 3.4.2
     DESCRIPTION "Simple IME support for Skyrim"
     LANGUAGES CXX
 )
@@ -68,7 +68,8 @@ if (DEFINED ENV{MO2_MODS_PATH} AND IS_DIRECTORY "$ENV{MO2_MODS_PATH}")
 endif ()
 
 ## Plugin settings
-find_package(Freetype REQUIRED) # for imgui_freetype
+find_package(ZLIB REQUIRED)
+find_package(Freetype CONFIG REQUIRED) # for imgui_freetype
 find_path(DETOURS_INCLUDE_DIRS "detours/detours.h")
 find_library(DETOURS_LIBRARY detours REQUIRED)
 find_package(spdlog CONFIG REQUIRED)

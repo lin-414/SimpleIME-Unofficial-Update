@@ -8,10 +8,12 @@
 #include "RE/G/GFxEvent.h"
 #include "RE/U/UI.h"
 #include "RE/U/UIMessage.h"
+#include "console/ConsoleHistory.h"
 #include "core/EventHandler.h"
 #include "core/State.h"
 #include "dev/MockHost.h"
 #include "hooks/HostRegistry.h"
+#include "hooks/ModexMenuGuard.h"
 #include "hooks/UIPlatformBridge.h"
 #include "hooks/PrismaBridge.h"
 #include "hooks/SkseMenuFrameworkBridge.h"
@@ -87,37 +89,6 @@ auto ImGui_ImplWin32_GetMouseSourceFromMessageExtraInfo() -> ImGuiMouseSource
     return ImGuiMouseSource_Mouse;
 }
 
-/**
- * @brief Release ctrl key
- * If we support Unicode paste, we must prevent other menu handling paste by ctrl+v, otherwise the pasted text will be injected into the game twice.
- * So we need to release ctrl key manually after paste. At the same time, console will ignore character input when ctrl is held down.
- * @return true if successfully released, false otherwise
- */
-auto ReleaseCtrl() -> bool
-{
-    const auto *interfaceStrings = RE::InterfaceStrings::GetSingleton();
-    const auto *factoryManager   = RE::MessageDataFactoryManager::GetSingleton();
-    if ((interfaceStrings == nullptr) || (factoryManager == nullptr))
-    {
-        return false;
-    }
-    if (const auto *pFactory = factoryManager->GetCreator<RE::BSUIScaleformData>(interfaceStrings->bsUIScaleformData))
-    {
-        if (auto *pScaleFormMessageData = pFactory->Create())
-        {
-            auto *pEvent                          = new RE::GFxKeyEvent();
-            pEvent->type                          = static_cast<RE::GFxEvent::EventType>(GFxEventTypeEx::kImeKeyUp);
-            pEvent->keyCode                       = RE::GFxKey::kControl;
-            pScaleFormMessageData->scaleformEvent = pEvent;
-
-            RE::UIMessageQueue::GetSingleton()->AddMessage(interfaceStrings->topMenu, RE::UI_MESSAGE_TYPE::kScaleformEvent, pScaleFormMessageData);
-            return true;
-        }
-    }
-
-    return false;
-}
-
 auto MapToImGuiKey(const RE::GFxKey::Code keyCode) -> ImGuiKey
 {
     ImGuiKey imGuiKey = ImGuiKey_None;
@@ -153,46 +124,6 @@ void SendKeyEventToImGui(const RE::GFxKeyEvent *keyEvent, const bool down)
 {
     const auto imGuiKey = MapToImGuiKey(keyEvent->keyCode);
     ImGui::GetIO().AddKeyEvent(imGuiKey, down);
-}
-
-auto IsEnabledPaste() -> bool
-{
-    return ImeApp::GetInstance().GetSettings().input.enableUnicodePaste;
-}
-
-/**
- * We only handle @c CF_UNICODETEXT here. If the clipboard only provides @ CF_TEXT (ANSI), let the game handle paste
- * natively. This avoids incorrect Unicode injection and preserves vanilla behavior.
- */
-auto Paste() -> bool
-{
-    if (OpenClipboard(nullptr) == FALSE)
-    {
-        return false;
-    }
-
-    if (IsClipboardFormatAvailable(CF_UNICODETEXT) == FALSE)
-    {
-        CloseClipboard();
-        return false;
-    }
-
-    bool sent = false;
-    if (HANDLE handle = GetClipboardData(CF_UNICODETEXT); handle != nullptr)
-    {
-        if (auto *const textData = static_cast<LPTSTR>(GlobalLock(handle)); textData != nullptr)
-        {
-            Skyrim::SendUiString(std::wstring(textData));
-
-            GlobalUnlock(handle);
-            sent = true;
-        }
-    }
-    CloseClipboard();
-    // Report what actually happened: claiming success after a failed read
-    // would swallow the paste key with nothing injected, while false lets the
-    // caller pass the key on to the game's native paste path.
-    return sent;
 }
 
 auto OnMouseEvent(RE::GFxEvent *event, const bool down) -> RE::UI_MESSAGE_RESULTS
@@ -262,6 +193,9 @@ void ImeMenu::PostDisplay()
     // field (private Dear ImGui)? The answer decides where the next commit goes,
     // and the probe itself invokes into Scaleform, so it must not run elsewhere.
     Skyrim::PollExternalImGuiSurface();
+    // Game thread, every frame: keep the Modex guard installed and its open flag
+    // current; the vtable hook becomes reachable the first frame ModexGUI exists.
+    Hooks::ModexMenuGuard::Refresh();
     // Game thread, every frame: publish/refresh the composition handshake the host
     // UI reads, and pick up its "I handle external composition myself" flag.
     Skyrim::PublishCompositionState();
@@ -271,6 +205,10 @@ void ImeMenu::PostDisplay()
     // Game thread, every frame: hand text queued by RouteText (IME thread) to the
     // attached InputHost callback. Same frame discipline as the engine route.
     Hooks::HostRegistry::DrainPending();
+    // Game thread, every frame: run a pending "clear console history" request from
+    // the settings page (it needs the console movie, so it cannot run on the
+    // render thread that asked for it).
+    Console::History::Tick();
     // Debug switch (SIMPLEIME_MOCK_HOST): drives a stand-in host through the same
     // attach / tick / commit path a real mod uses, so the contract is testable
     // without a game UI. No-op when the variable is absent.
@@ -481,7 +419,11 @@ auto ImeMenu::OnCharEvent(const GFxCharEvent *charEvent) const -> RE::UI_MESSAGE
 
     if (IsPaste(charEvent))
     {
-        return IsEnabledPaste() && ReleaseCtrl() && Paste() ? RE::UI_MESSAGE_RESULTS::kHandled : RE::UI_MESSAGE_RESULTS::kPassOn;
+        // Both the read and the Ctrl release live in Skyrim::PasteClipboardUnicode:
+        // the ImeWnd side (WM_CHAR 0x16, the only form Ctrl+V takes while the IME
+        // owns the keyboard) needs the same two steps, and the order inside it
+        // matters (read first, release second — see the note there).
+        return Skyrim::PasteClipboardUnicode() ? RE::UI_MESSAGE_RESULTS::kHandled : RE::UI_MESSAGE_RESULTS::kPassOn;
     }
 
     if (!state.ImeDisabled() && state.Has(Core::State::INPUT_PROCESSOR_ACTIVATED))

@@ -158,6 +158,12 @@ struct Settings
     struct Input
     {
         AtomicBool            enableUnicodePaste; ///< render-thread write; read on the game thread (ImeMenu paste).
+
+        /// Console command history cache (own file, own switch). Read on the game
+        /// thread by console/ConsoleHistory.cpp, written by the settings page.
+        AtomicBool            consoleHistory;
+        /// Entries kept across sessions (0 or less = the 50-entry fallback).
+        AtomicInt             consoleHistoryLimit;
         AtomicBool            keepImeOpen; ///< render-thread write; read on the IME thread (ImeController/ImeManager).
         WindowPosUpdatePolicy posUpdatePolicy;
         /// Read once at bridge install time (game thread, SKSE messaging); the
@@ -221,7 +227,7 @@ inline auto GetDefaultSettings() -> Settings
                                           .errorDisplayDuration  = 10,
                                           .verticalCandidateList = false,
                                           .autoToggleLanguageBar = true},
-        .input = {.enableUnicodePaste = true, .keepImeOpen = false, .posUpdatePolicy = Settings::WindowPosUpdatePolicy::BASED_ON_CARET, .uiPlatformSupport = true, .prismaAvoidance = true, .skseMenuFrameworkSupport = true, .imguiSurfaceInput = true, .pauseGameWhileSettingsOpen = false, .suppressInputWhileTyping = true, .lastNativeConversion = true, .lastConversionMode = -1}
+        .input = {.enableUnicodePaste = true, .consoleHistory = true, .consoleHistoryLimit = 50, .keepImeOpen = false, .posUpdatePolicy = Settings::WindowPosUpdatePolicy::BASED_ON_CARET, .uiPlatformSupport = true, .prismaAvoidance = true, .skseMenuFrameworkSupport = true, .imguiSurfaceInput = true, .pauseGameWhileSettingsOpen = false, .suppressInputWhileTyping = true, .lastNativeConversion = true, .lastConversionMode = -1}
     };
 }
 

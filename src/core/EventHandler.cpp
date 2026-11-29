@@ -1,8 +1,11 @@
 #include "core/EventHandler.h"
 
 #include "ImeApp.h"
+#include "console/ConsoleHistory.h"
+#include "console/ConsolePaste.h"
 #include "ImeWnd.hpp"
 #include "RE/ControlMap.h"
+#include "hooks/ModexMenuGuard.h"
 #include "hooks/PrismaBridge.h"
 #include "hooks/ScaleformHook.h"
 #include "hooks/SkseMenuFrameworkBridge.h"
@@ -16,7 +19,9 @@
 #include <RE/B/BSInputDeviceManager.h>
 #include <RE/B/BSTEvent.h>
 #include <RE/B/ButtonEvent.h>
+#include <RE/C/Console.h>
 #include <RE/C/CursorMenu.h>
+#include <REX/W32/DINPUT.h>
 #include <RE/I/InputDevices.h>
 #include <RE/I/InputEvent.h>
 #include <RE/M/MainMenu.h>
@@ -70,6 +75,43 @@ public:
     }
 };
 
+/// 控制台 Ctrl+V 的观察者。控制台打开时 SimpleIME 自己的 IME 窗口持有 Win32 焦点，
+/// WM_CHAR 因此到不了游戏窗口；DirectInput 轮询与焦点无关，所以这个 sink 照样能看到
+/// 物理的 Ctrl+V——Console++ 的粘贴就是靠同一招做到的。
+class ConsolePasteSink final : public RE::BSTEventSink<RE::InputEvent *>
+{
+public:
+    auto ProcessEvent(RE::InputEvent *const *a_event, RE::BSTEventSource<RE::InputEvent *> * /*a_eventSource*/)
+        -> RE::BSEventNotifyControl override
+    {
+        // Cheap gates first: this fires for every input batch in the game.
+        if (a_event == nullptr || *a_event == nullptr || !Console::Paste::Available())
+        {
+            return RE::BSEventNotifyControl::kContinue;
+        }
+        bool vPressed = false;
+        for (auto *event = *a_event; event != nullptr; event = event->next)
+        {
+            const auto *button = event->AsButtonEvent();
+            if (button == nullptr || button->GetDevice() != RE::INPUT_DEVICE::kKeyboard || !button->IsDown())
+            {
+                continue;
+            }
+            if (button->GetIDCode() == REX::W32::DIK_V)
+            {
+                vPressed = true;
+                break;
+            }
+        }
+        // Ctrl 用物理状态问，不缓存按键序列：Ctrl 可能是在上一批事件里按下的。
+        if (vPressed && (GetKeyState(VK_CONTROL) & 0x8000) != 0)
+        {
+            Console::Paste::NoteCtrlVPressed("input sink");
+        }
+        return RE::BSEventNotifyControl::kContinue;
+    }
+};
+
 namespace
 {
 auto GetMenuOpenCloseEventSink() -> std::unique_ptr<MenuOpenCloseEventSink> &
@@ -81,6 +123,12 @@ auto GetMenuOpenCloseEventSink() -> std::unique_ptr<MenuOpenCloseEventSink> &
 auto GetInputEventSink() -> std::unique_ptr<InputEventSink> &
 {
     static std::unique_ptr<InputEventSink> instance = nullptr;
+    return instance;
+}
+
+auto GetConsolePasteSink() -> std::unique_ptr<ConsolePasteSink> &
+{
+    static std::unique_ptr<ConsolePasteSink> instance = nullptr;
     return instance;
 }
 
@@ -204,6 +252,14 @@ void InstallEventSinks()
             devices->AddEventSink(inputSink.get());
         }
     }
+    if (auto &pasteSink = GetConsolePasteSink(); pasteSink == nullptr)
+    {
+        if (auto *devices = RE::BSInputDeviceManager::GetSingleton(); devices)
+        {
+            pasteSink = std::make_unique<ConsolePasteSink>();
+            devices->AddEventSink(pasteSink.get());
+        }
+    }
 }
 
 void UnInstallEventSinks()
@@ -224,6 +280,14 @@ void UnInstallEventSinks()
         }
         inputSink.reset();
     }
+    if (auto &pasteSink = GetConsolePasteSink(); pasteSink != nullptr)
+    {
+        if (auto *devices = RE::BSInputDeviceManager::GetSingleton(); devices)
+        {
+            devices->RemoveEventSink(pasteSink.get());
+        }
+        pasteSink.reset();
+    }
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -234,11 +298,23 @@ void UnInstallEventSinks()
 auto MenuOpenCloseEventSink::ProcessEvent(const Event *event, RE::BSTEventSource<Event> * /*eventSource*/) -> RE::BSEventNotifyControl
 {
     logger::debug("Menu {} open {}", event->menuName.c_str(), event->opening);
+    // Modex may already exist when this plugin loads; every menu transition is a
+    // cheap chance to see it and install the ProcessMessage guard.
+    Hooks::ModexMenuGuard::Refresh();
     InputFocusAnchor::GetInstance().InvalidateCachedMenuIndex();
 
     if (event->menuName == RE::CursorMenu::MENU_NAME && !event->opening)
     {
         RestoreCursorYankedByToolWindowPop();
+    }
+
+    if (event->menuName == RE::Console::MENU_NAME)
+    {
+        // Two consoles-side features ride the same open/close: the paste route needs
+        // to know whether the console is up (its sink must not paste elsewhere), and
+        // the history cache loads on open / saves on close.
+        Console::Paste::OnConsoleMenuOpenClose(event->opening);
+        Console::History::OnMenuOpenClose(event->opening);
     }
 
     static bool firstOpenMainMenu = true;

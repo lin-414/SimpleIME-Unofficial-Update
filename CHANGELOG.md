@@ -1,3 +1,54 @@
+## [3.4.2-beta] - 2026-11-29
+
+### 🐛 Bug Fixes
+
+- Modex text fields no longer stay active with the IME hidden after ESC: SimpleIME clears the active ImGui ID in Modex's own ImGui context, ending the edit without ImGui's Escape buffer revert and bypassing UIManager::PopWindow, which refuses to close an active InputText while ImGuiIO::WantCaptureKeyboard is set
+
+**Full Changelog**: https://github.com/lin-414/SimpleIME-Unofficial-Update/compare/v3.4.1-beta...v3.4.2-beta
+
+## [3.4.1-beta] - 2026-11-27
+
+### 🚀 Features
+
+- Console paste of its own — the mod no longer needs po3_ConsolePlusPlus: a `BSInputDeviceManager`
+  input sink watches the physical Ctrl+V, so pasting works while the IME owns the keyboard and the
+  Win32 focus sits on ImeWnd. The clipboard is read as `CF_UNICODETEXT` and written straight into
+  `_global.Console.ConsoleInstance.CommandEntry.text` plus `Selection.setSelection` — never through
+  the top-menu message queue, and never through the ANSI `CF_TEXT` path that mangles Chinese
+- Console command history across sessions: `SimpleIMEConsoleHistory.txt` (next to the SKSE log) is
+  pushed into the console's own `Commands` array when the console opens and written back when it
+  closes; new `console_history` / `console_history_limit` settings, a behaviour-page toggle and a
+  "clear console history" action
+- Pasted text skips the reserved-character filter, so a clipboard containing a grave accent or a
+  middle dot arrives unchanged (`SendUiString` grew `a_stripReservedChars`; commits and typed
+  passthrough keep filtering)
+- Console paste and history strings for all six shipped languages (en / zh / de / ja / ko / ru)
+
+### 🐛 Bug Fixes
+
+- Modex text fields no longer lose their text on ESC and ESC leaves the field on the first press: the language-bar menu passes the Cancel user event through instead of consuming it, while the GFx Escape key event never reaches Modex's ImGui InputText, so the buffer is not reverted; when the field never receives the physical key (the IME owns the Win32 focus), SimpleIME clears the active ImGui ID in Modex's own context on the game thread, ending the edit without ImGui's Escape revert and without the PopWindow guard that refuses to close an active InputText
+- The language bar no longer flickers when ESC is pressed in a Modex field: hiding ToolWindowMenu no longer re-runs the IME decision while the IME is already disabled, and the IME is never hidden while the Modex field still owns text input (that left the field accepting English-only keystrokes)
+- Ctrl+V could never reach the console while the IME was enabled: the old trigger only matched a
+  Scaleform char event carrying `'v'`, but the physical key reaches ImeWnd as `WM_CHAR 16` (SYN)
+  and the engine's own `'v'` CharEvent is neutralized by the dispatch hook. Paste now triggers on
+  the input stream, and the two character-level triggers (WM_CHAR `16` / `VK_V` keydown) funnel
+  into the same entry point with a dedupe window, so one keystroke pastes once
+- A failed clipboard read no longer releases Scaleform's Ctrl state first: the read runs before the
+  key-up, so an empty or locked clipboard cannot leave a bare `'v'` in the console line
+- `VK_V` is spelled as a literal virtual-key code — the Windows SDK header shipped here defines no
+  `VK_A`..`VK_Z` macros
+
+### 🧹 Cleanup
+
+- Removed the `delegate_console_paste` switch (and its UI chip / translations): the console is owned
+  by this mod now. A stale key in an existing TOML is ignored and dropped on the next save
+- When `po3_ConsolePlusPlus.dll` is still loaded, the first console open logs a warning asking for a
+  single owner — both plugins would otherwise paste twice and write two history files
+- `docs/patches/consoleplusplus-ae-paste.md` is marked obsolete; it keeps only the two findings worth
+  remembering (the AE build compiles its paste sink out, and it reads the clipboard as ANSI)
+
+**Full Changelog**: https://github.com/lin-414/SimpleIME-Unofficial-Update/compare/v3.4.0-beta...v3.4.1-beta
+
 ## [3.1.2-beta] - 2026-10-07
 
 ### 🐛 Bug Fixes

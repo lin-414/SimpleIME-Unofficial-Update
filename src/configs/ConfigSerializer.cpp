@@ -65,6 +65,8 @@ constexpr auto KEY_AUTO_TOGGLE_LANGUAGE_BAR = "auto_toggle_language_bar";
 
 // Input keys
 constexpr auto KEY_ENABLE_UNICODE_PASTE   = "enable_unicode_paste";
+constexpr auto KEY_CONSOLE_HISTORY        = "console_history";
+constexpr auto KEY_CONSOLE_HISTORY_LIMIT  = "console_history_limit";
 constexpr auto KEY_KEEP_IME_OPEN          = "keep_ime_open";
 constexpr auto KEY_POS_UPDATE_POLICY      = "pos_update_policy";
 constexpr auto KEY_UI_PLATFORM_SUPPORT       = "ui_platform_support";
@@ -179,6 +181,18 @@ auto FormatConfigurationToToml(const Configuration &configuration) -> std::strin
         " PgUp/PgDn 等按键不会触发其它模组的快捷键。IME 通过 ImeWnd 接收按键，不受影响。",
         " 这是外部 Typing Mode 模组的内置等价物；默认开启。",
     };
+
+    const Comments consoleHistoryComment = {
+        " 控制台命令历史跨会话保留",
+        " 开启后：控制台打开时把文件里的历史灌进引擎的 Commands 数组，关闭时写回文件。",
+        " 文件放在 My Games\\Skyrim Special Edition\\SKSE\\SimpleIMEConsoleHistory.txt，",
+        " 用自己的名字，不与 po3_ConsolePlusPlus 的历史文件互相覆盖。默认开启。",
+        " 若还装着 po3_ConsolePlusPlus：本模组已自带控制台粘贴与命令历史，请卸载它，",
+        " 保持只有一个主人（两个都装会各自粘一次、各自写一份历史）。",
+    };
+    const Comments consoleHistoryLimitComment = {
+        " 历史保留条数(默认 50)，超出时丢最旧的。",
+    };
     const Comments lastNativeConversionComment = {
         " 运行时缓存，非用户配置：游戏内最后观察到的 中/英 输入状态(true=中文)",
         " 由 Mod 在每次保存配置时自动更新，用于下次启动游戏时语言栏的初始显示。",
@@ -238,6 +252,8 @@ auto FormatConfigurationToToml(const Configuration &configuration) -> std::strin
     };
     const toml::table input{
         {KEY_ENABLE_UNICODE_PASTE, configuration.input.enableUnicodePaste},
+        {KEY_CONSOLE_HISTORY,      {configuration.input.consoleHistory, consoleHistoryComment}},
+        {KEY_CONSOLE_HISTORY_LIMIT, {configuration.input.consoleHistoryLimit, consoleHistoryLimitComment}},
         {KEY_KEEP_IME_OPEN,        configuration.input.keepImeOpen       },
         {KEY_POS_UPDATE_POLICY,    configuration.input.posUpdatePolicy   },
         {KEY_UI_PLATFORM_SUPPORT,  {configuration.input.uiPlatformSupport, uiPlatformSupportComment}},
@@ -375,6 +391,8 @@ auto ParseConfigurationFromToml(toml::value &rawToml, std::vector<std::string> *
     {
         auto &input = rawToml[KEY_SECTION_INPUT];
         apply(input, KEY_ENABLE_UNICODE_PASTE, config.input.enableUnicodePaste);
+        apply(input, KEY_CONSOLE_HISTORY, config.input.consoleHistory);
+        apply(input, KEY_CONSOLE_HISTORY_LIMIT, config.input.consoleHistoryLimit);
         apply(input, KEY_KEEP_IME_OPEN, config.input.keepImeOpen);
         apply(input, KEY_POS_UPDATE_POLICY, config.input.posUpdatePolicy);
         apply(input, KEY_UI_PLATFORM_SUPPORT, config.input.uiPlatformSupport);

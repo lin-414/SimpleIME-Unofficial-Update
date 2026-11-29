@@ -89,6 +89,16 @@ error_display_duration = 10
 [input]
 pos_update_policy = "based_on_caret"
 enable_unicode_paste = true
+
+# 控制台命令历史跨会话保留
+# 开启后：控制台打开时把文件里的历史灌进引擎的 Commands 数组，关闭时写回文件。
+# 文件: My Games\Skyrim Special Edition\SKSE\SimpleIMEConsoleHistory.txt(自己的名字，
+# 不与 po3_ConsolePlusPlus 的历史文件互相覆盖)。默认开启。
+# 若你还装着 po3_ConsolePlusPlus：本模组已自带控制台粘贴与命令历史，请卸载它，
+# 保持只有一个主人（两个都装会各自粘一次、各自写一份历史）。
+console_history = true
+# 历史保留条数(默认 50)，超出时丢最旧的。
+console_history_limit = 50
 keep_ime_open = false
 # NirnLab UIPlatform 输入支持
 # 启用后，当 UIPlatform 界面获得焦点时自动激活 IME，

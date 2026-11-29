@@ -24,6 +24,7 @@
 #include "hooks/UIPlatformBridge.h"
 #include "hooks/PrismaBridge.h"
 #include "hooks/SkseMenuFrameworkBridge.h"
+#include "console/ConsolePaste.h"
 #include "menu/MenuNames.h"
 #include "utils/CharDeliveryLogic.h"
 #include "utils/CharEchoRegistry.h"
@@ -57,6 +58,9 @@ using ScaleformMessageCreator = RE::BSTDerivedCreator<RE::BSUIScaleformData, RE:
 struct PendingCommit
 {
     std::wstring text;
+    /// 过滤反引号和中点只有在"这是回显"时才对：上屏文字默认过滤，粘贴进来的剪贴板
+    /// 内容必须原样保留（用户可能就是来粘反引号的）。
+    bool stripReservedChars = true;
 };
 
 std::mutex             g_commitMutex;
@@ -116,7 +120,100 @@ auto ExternalImGuiHostReadsEngineQueue() -> bool
            CurrentImGuiHostChannel() == ImGuiHostChannel::EngineEvents;
 }
 
-void SendUiString(std::wstring_view wstringView)
+namespace
+{
+/// 读剪贴板的 Unicode 文本。只认 @c CF_UNICODETEXT：CF_TEXT 是 ANSI，中文到那一步已经
+/// 按当前代码页丢字（Console++ 那条路就是只读 CF_TEXT），投进游戏就是乱码。
+auto ReadClipboardUnicode(std::wstring &a_textOut) -> bool
+{
+    if (IsClipboardFormatAvailable(CF_UNICODETEXT) == FALSE)
+    {
+        return false;
+    }
+    // 单次尝试，不重试：这条路径也可能在游戏线程上跑（ImeMenu::OnCharEvent），
+    // Sleep 一毫秒就可能跨掉一整帧，而粘贴本身可以重试（用户再按一次 Ctrl+V）。
+    if (OpenClipboard(nullptr) == FALSE)
+    {
+        logger::warn("Paste: cannot open the clipboard (error {}); the paste key falls through", GetLastError());
+        return false;
+    }
+    bool read = false;
+    if (HANDLE handle = GetClipboardData(CF_UNICODETEXT); handle != nullptr)
+    {
+        if (const auto *const text = static_cast<const wchar_t *>(GlobalLock(handle)); text != nullptr)
+        {
+            a_textOut = text;
+            GlobalUnlock(handle);
+            read      = true;
+        }
+    }
+    CloseClipboard();
+    return read;
+}
+
+/// 把 Scaleform 侧的 Ctrl 状态放掉（TopMenu 的事件链）。
+/// 控制台在 Ctrl 被按住时忽略字符输入，而物理 Ctrl 此刻确实还按着——用户刚敲的就是
+/// Ctrl+V——所以必须在投递文字之前补一条 key-up，否则粘贴的文字会全部被控制台丢掉。
+auto ReleaseCtrlHeldByScaleform() -> bool
+{
+    const auto *interfaceStrings = RE::InterfaceStrings::GetSingleton();
+    const auto *factoryManager   = RE::MessageDataFactoryManager::GetSingleton();
+    auto       *messageQueue     = RE::UIMessageQueue::GetSingleton();
+    if (interfaceStrings == nullptr || factoryManager == nullptr || messageQueue == nullptr)
+    {
+        return false;
+    }
+    const auto *pFactory = factoryManager->GetCreator<RE::BSUIScaleformData>(interfaceStrings->bsUIScaleformData);
+    if (pFactory == nullptr)
+    {
+        return false;
+    }
+    auto *pScaleFormMessageData = pFactory->Create();
+    if (pScaleFormMessageData == nullptr)
+    {
+        return false;
+    }
+    auto *pEvent                          = new RE::GFxKeyEvent();
+    pEvent->type                          = static_cast<RE::GFxEvent::EventType>(GFxEventTypeEx::kImeKeyUp);
+    pEvent->keyCode                       = RE::GFxKey::kControl;
+    pScaleFormMessageData->scaleformEvent = pEvent;
+    messageQueue->AddMessage(interfaceStrings->topMenu, RE::UI_MESSAGE_TYPE::kScaleformEvent, pScaleFormMessageData);
+    return true;
+}
+} // namespace
+
+auto PasteClipboardUnicode() -> bool
+{
+    if (!ImeApp::GetInstance().GetSettings().input.enableUnicodePaste)
+    {
+        return false;
+    }
+    // 控制台：粘贴走"直写输入行"那条路（console/ConsolePaste.cpp），不经过字符事件——
+    // IME 开着时字符事件到不了 ConsoleEntry，而直写与 Win32 焦点无关。
+    if (Console::Paste::IsConsoleOpen())
+    {
+        return Console::Paste::QueuePaste("paste request");
+    }
+    std::wstring text;
+    if (!ReadClipboardUnicode(text) || text.empty())
+    {
+        return false;
+    }
+    // 顺序是有意的：先读到文本，再放 Ctrl。反过来做过——Ctrl 已经放掉、剪贴板却读
+    // 失败，那个按键就被放行到原生路径，控制台于是吃到一个裸 'v'（或者什么都没粘）。
+    if (!ReleaseCtrlHeldByScaleform())
+    {
+        // 不阻断：最坏情况是控制台因为 Ctrl 仍被当作按下而忽略这批字符，但投递本身
+        // 没有副作用，而且日志里留下了证据。
+        logger::warn("Paste: could not publish the Ctrl key-up; the console may ignore the pasted text");
+    }
+    // 粘贴是用户内容：不套用回显的保留字符过滤，剪贴板里有什么就投什么。
+    SendUiString(text, /*a_stripReservedChars=*/false);
+    logger::info("Paste: delivered {} clipboard unit(s) as committed text", text.size());
+    return true;
+}
+
+void SendUiString(std::wstring_view wstringView, const bool a_stripReservedChars)
 {
     if (wstringView.empty()) return;
 
@@ -187,7 +284,7 @@ void SendUiString(std::wstring_view wstringView)
             const std::size_t units = wstringView.size();
             {
                 const std::lock_guard lock(g_commitMutex);
-                g_commitQueue.push_back(PendingCommit{std::wstring(wstringView)});
+                g_commitQueue.push_back(PendingCommit{std::wstring(wstringView), a_stripReservedChars});
             }
             logger::info("Queued {} committed unit(s) for an ImGui-family surface", units);
             return;
@@ -219,7 +316,7 @@ void SendUiString(std::wstring_view wstringView)
     for (std::size_t i = 0; i < wstringView.size(); ++i)
     {
         const wchar_t first = wstringView[i];
-        if (ShouldStripCommittedChar(first))
+        if (a_stripReservedChars && ShouldStripCommittedChar(first))
         {
             continue;
         }
@@ -866,7 +963,7 @@ void DrainPendingCommittedText()
         {
             const wchar_t first = item.text[consumed];
             ++consumed;
-            if (ShouldStripCommittedChar(first))
+            if (item.stripReservedChars && ShouldStripCommittedChar(first))
             {
                 continue;
             }
