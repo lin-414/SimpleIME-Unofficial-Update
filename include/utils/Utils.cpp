@@ -69,6 +69,13 @@ std::deque<PendingCommit> g_commitQueue;
 /// 游戏线程写、IME 线程读：当前持有文本输入的是不是"没有 Scaleform 字段"的界面。
 std::atomic_bool g_externalImGuiSurface{false};
 
+/// 组字提交键的待处理标记：0=无，1=按下沿已由 ImeWnd 消费、等待它的抬起沿。
+/// ImeWnd（IME 线程）写，ImeMenu（游戏线程）读/清。`g_commitKeyTickMs` 是标记写入时的
+/// GetTickCount64，用来让没有抬起沿事件的残留下次自动过期。
+std::atomic<int>           g_commitKeyState{0};
+std::atomic<std::uint64_t> g_commitKeyTickMs{0};
+constexpr std::uint64_t    kCommitKeyGuardTimeoutMs = 2000;
+
 // ---- 与界面方的握手（窗口属性，同进程，零协商成本）---------------------
 // 宿主界面在初始化时挂上 ImeAware 属性，声明"外部输入法组字期间我自己丢弃原始
 // 字母"；我们便不再退格补偿（那会删掉玩家真正的文字）。Composing 属性带最后一次
@@ -796,6 +803,36 @@ void PollExternalImGuiSurface()
 auto IsExternalImGuiSurface() -> bool
 {
     return g_externalImGuiSurface.load(std::memory_order_acquire);
+}
+
+void NoteCompositionCommitKey()
+{
+    g_commitKeyTickMs.store(GetTickCount64(), std::memory_order_release);
+    g_commitKeyState.store(1, std::memory_order_release);
+}
+
+void ClearCompositionCommitKey()
+{
+    g_commitKeyState.store(0, std::memory_order_release);
+}
+
+auto ShouldSwallowCompositionCommitKey() -> bool
+{
+    if (g_commitKeyState.load(std::memory_order_acquire) == 0 || Core::State::GetInstance().ImeDisabled())
+    {
+        g_commitKeyState.store(0, std::memory_order_release);
+        return false;
+    }
+    const auto now   = GetTickCount64();
+    const auto since = g_commitKeyTickMs.load(std::memory_order_acquire);
+    if (now - since > kCommitKeyGuardTimeoutMs)
+    {
+        g_commitKeyState.store(0, std::memory_order_release);
+        return false;
+    }
+    // 抬起沿就是 Console.as 执行命令的那一下；吞掉并解除记录。
+    g_commitKeyState.store(0, std::memory_order_release);
+    return true;
 }
 
 void NoteTextEntryCountChange(const void *callerAddress, const bool allow, const std::uint8_t count)

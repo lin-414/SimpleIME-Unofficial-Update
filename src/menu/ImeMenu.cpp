@@ -376,6 +376,18 @@ auto ImeMenu::OnKeyEvent(RE::GFxEvent *event, const bool down) -> RE::UI_MESSAGE
     {
         m_ctrlDown = down;
     }
+    // The console executes commands from KeyboardEvent.KEY_UP (Console.as
+    // onKeyUp). When Enter was consumed by the IME to commit a composition,
+    // OnEndComposition has already cleared IN_COMPOSING by the time this event
+    // is dispatched, so the state gate below cannot see that this Enter belongs
+    // to the IME. Swallow that one key-up; the next Enter (the user's execute
+    // key) is untouched.
+    if (!down && (keyEvent->keyCode == RE::GFxKey::kReturn || keyEvent->keyCode == RE::GFxKey::kKP_Enter) &&
+        Skyrim::ShouldSwallowCompositionCommitKey())
+    {
+        logger::debug("Swallowed composition-commit key-up before Scaleform saw it");
+        return RE::UI_MESSAGE_RESULTS::kHandled;
+    }
     const auto &state = Core::State::GetInstance();
     // Only swallow keys while the IME is actually enabled AND composing.
     // If the IME was disabled (e.g. the user left a mod input window) but a

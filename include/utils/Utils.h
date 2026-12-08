@@ -118,5 +118,18 @@ void MarkCompositionActive();
 /// 游戏线程每帧调用：把排队的上屏文字投成引擎输入事件（先退格、再字符，按帧分批）。
 void DrainPendingCommittedText();
 
+/// 记录"这一次物理 Enter 的按下沿被输入法用于提交组字"。控制台的命令执行在
+/// `KeyboardEvent.KEY_UP`（Console.as 的 onKeyUp），而提交回调已经把 IN_COMPOSING 清掉，
+/// 等输入事件到达时状态门已经认不出这个回车；于是控制台会拿上一行文本执行。
+/// ImeWnd 在消费回车提交时调用本函数，ImeMenu 在抬起沿到达时把它吞掉。
+void NoteCompositionCommitKey();
+
+/// 新的一次 Enter 按下沿不是提交组字时调用：让上一次提交留下的记录失效。
+void ClearCompositionCommitKey();
+
+/// ImeMenu 的按键事件入口在 Enter 抬起沿调用：Console.as 的 onKeyUp 才是执行命令的
+/// 那一下。命中时解除记录；下一次真正用来执行命令的回车抬起不会被吞。
+[[nodiscard]] auto ShouldSwallowCompositionCommitKey() -> bool;
+
 } // namespace Skyrim
 } // namespace Ime

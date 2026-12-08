@@ -791,6 +791,12 @@ auto PasteCtrlV(const char *a_trigger) -> bool
 
 void ImeWnd::HandleKeyDown(UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
+    if (wParam == VK_RETURN)
+    {
+        // A new Enter press starts a new physical key: the previous commit's
+        // guard can no longer apply to it.
+        Skyrim::ClearCompositionCommitKey();
+    }
     // ESC over a Modex ImGui text field must not reach the host: ImGui's
     // InputText treats it as cancel, restores the pre-edit (usually empty)
     // buffer and deactivates the field — the reported "ESC clears the text".
@@ -881,6 +887,11 @@ void ImeWnd::HandleKeyDown(UINT uMsg, WPARAM wParam, LPARAM lParam)
     // highlight.
     if (wParam == VK_RETURN && State::GetInstance().HasAny(State::IN_CAND_CHOOSING))
     {
+        // The console executes its command line from KeyboardEvent.KEY_UP (see
+        // Console.as onKeyUp); the commit below clears IN_COMPOSING before that
+        // event is dispatched, so mark this physical Enter for ImeMenu to keep
+        // its key-up away from Scaleform.
+        Skyrim::NoteCompositionCommitKey();
         if (m_textService != nullptr)
         {
             m_textService->CommitSelectedCandidate();
@@ -895,6 +906,7 @@ void ImeWnd::HandleKeyDown(UINT uMsg, WPARAM wParam, LPARAM lParam)
     // key would leave the pinyin sitting there with nothing to commit it.
     if (wParam == VK_RETURN && State::GetInstance().HasAny(State::IN_COMPOSING))
     {
+        Skyrim::NoteCompositionCommitKey();
         if (m_textService != nullptr)
         {
             m_textService->ForwardKeyToTip(static_cast<UINT>(wParam), lParam);

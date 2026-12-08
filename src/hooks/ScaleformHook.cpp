@@ -86,6 +86,13 @@ std::chrono::steady_clock::time_point g_lastDisableTime{};
 // by CommitPendingTextEntryEnable from the game thread's frame poll.
 std::atomic<bool> g_pendingTextEntryEnable{false};
 
+/// The external ImGui-surface flag can flip while the field that caused the
+/// deferred enable is still alive (PollExternalImGuiSurface runs on its own
+/// 50 ms cadence). Give a still-open text-entry counter two extra frame polls
+/// before treating the deferred enable as stale; this keeps a click from
+/// silently losing the IME while still dropping a genuinely closed field.
+std::atomic<int> g_externalSurfaceGraceFrames{0};
+
 /// Steady-clock ms at which the current enable was deferred because the OS still
 /// reported a pointer button or Enter physically down; 0 when none is in flight.
 ///
@@ -316,6 +323,7 @@ void SKSE_AllowTextInputFnHandler::OnTextEntryCountChanged(std::uint8_t entryCou
         // deferred enable must not fire. A focus-grab deferral in flight belongs
         // to that same aborted enable, so it is dropped with it.
         g_pendingTextEntryEnable.store(false, std::memory_order_release);
+        g_externalSurfaceGraceFrames.store(0, std::memory_order_release);
         g_focusGrabDeferSinceMs.store(0, std::memory_order_release);
         g_focusGrabDeferBypassOnce.store(false, std::memory_order_release);
         g_lastDisableTime = std::chrono::steady_clock::now();
@@ -444,6 +452,7 @@ void CommitPendingTextEntryEnable()
     }
     if (!g_pendingTextEntryEnable.load(std::memory_order_acquire))
     {
+        g_externalSurfaceGraceFrames.store(0, std::memory_order_release);
         return;
     }
     if (std::chrono::steady_clock::now() - g_lastDisableTime < std::chrono::milliseconds(50))
@@ -454,20 +463,51 @@ void CommitPendingTextEntryEnable()
     {
         return;
     }
+    auto *controlMap = Ime::ControlMap::GetSingleton();
     // A deferral can outlive the field that asked for it: on an ImGui host the
     // text-entry counter stays claimed for a frame after the field closes, so
     // HasTextEntry() still reads "open" while the session that wanted the enable
     // is already over. Enabling then lights the candidate bar and the next
     // disable takes it away a millisecond later — in-game 2026-10-22: enable at
-    // .344, disable at .345, while the field itself died at .318.
+    // .344, disable at .345, while the field itself died at .318. The flip side
+    // is that PollExternalImGuiSurface can set the flag while a just-clicked
+    // field is still alive; do not drop that enable on the first look. Wait two
+    // frame polls with the counter still open, then let it through.
     if (Ime::Skyrim::IsExternalImGuiSurface() && !Hooks::SkseMenuFrameworkBridge::SessionActive())
     {
-        logger::info("Deferred IME enable dropped: the ImGui text session that asked for it already ended");
-        return;
+        if (controlMap != nullptr && controlMap->HasTextEntry())
+        {
+            const int grace = g_externalSurfaceGraceFrames.load(std::memory_order_acquire);
+            if (grace == 0)
+            {
+                g_externalSurfaceGraceFrames.store(2, std::memory_order_release);
+                g_pendingTextEntryEnable.store(true, std::memory_order_release);
+                logger::info("Deferred IME enable waiting for the external ImGui surface to settle");
+                return;
+            }
+            if (grace > 1)
+            {
+                g_externalSurfaceGraceFrames.store(grace - 1, std::memory_order_release);
+                g_pendingTextEntryEnable.store(true, std::memory_order_release);
+                logger::info("Deferred IME enable still waiting for the external ImGui surface ({} frame(s) left)", grace - 1);
+                return;
+            }
+            g_externalSurfaceGraceFrames.store(0, std::memory_order_release);
+        }
+        else
+        {
+            g_externalSurfaceGraceFrames.store(0, std::memory_order_release);
+            logger::info("Deferred IME enable dropped: the ImGui text session that asked for it already ended");
+            return;
+        }
     }
-    auto *controlMap = Ime::ControlMap::GetSingleton();
+    else
+    {
+        g_externalSurfaceGraceFrames.store(0, std::memory_order_release);
+    }
     if (controlMap == nullptr || !controlMap->HasTextEntry())
     {
+        g_externalSurfaceGraceFrames.store(0, std::memory_order_release);
         logger::info("Deferred text-entry enable dropped: counter no longer open");
         return;
     }
