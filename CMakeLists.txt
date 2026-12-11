@@ -12,7 +12,7 @@ endif ()
 
 project(
     SimpleIME
-    VERSION 3.4.2
+    VERSION 3.4.4
     DESCRIPTION "Simple IME support for Skyrim"
     LANGUAGES CXX
 )

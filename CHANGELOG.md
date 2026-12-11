@@ -1,10 +1,19 @@
-## [3.4.2-beta] - 2026-11-29
+## [3.4.4-beta] - 2026-12-08
+
+### 🐛 Bug Fixes
+
+- Console commands no longer execute the previous command line when Enter is used to commit an IME composition: the composition-commit Enter's key-up is kept away from the console's `onKeyUp` command executor, so the committed text stays in the input line and the next Enter executes it
+
+**Full Changelog**: https://github.com/lin-414/SimpleIME-Unofficial-Update/compare/v3.4.3-beta...v3.4.4-beta
+
+## [3.4.3-beta] - 2026-11-29
 
 ### 🐛 Bug Fixes
 
 - Modex text fields no longer stay active with the IME hidden after ESC: SimpleIME clears the active ImGui ID in Modex's own ImGui context, ending the edit without ImGui's Escape buffer revert and bypassing UIManager::PopWindow, which refuses to close an active InputText while ImGuiIO::WantCaptureKeyboard is set
+- Clicking a Modex text field no longer occasionally loses the IME: a deferred enable caused by the focus-grab guard now waits two frame polls for the external ImGui-surface signal to settle instead of being treated as a dead text session
 
-**Full Changelog**: https://github.com/lin-414/SimpleIME-Unofficial-Update/compare/v3.4.1-beta...v3.4.2-beta
+**Full Changelog**: https://github.com/lin-414/SimpleIME-Unofficial-Update/compare/v3.4.2-beta...v3.4.3-beta
 
 ## [3.4.1-beta] - 2026-11-27
 
